@@ -26,6 +26,7 @@ dependencies = [
  "rayon",
  "roxmltree",
  "thiserror",
+ "url",
 ]
 
 [[package]]

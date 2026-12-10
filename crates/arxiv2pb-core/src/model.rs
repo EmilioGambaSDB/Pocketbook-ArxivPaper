@@ -152,3 +152,23 @@ pub struct ConvertStats {
     pub chapters: usize,
     pub epub_bytes: u64,
 }
+
+#[derive(Debug, Error)]
+pub enum ConvertError {
+    #[error("HTML exceeds maximum size limit ({actual} > {limit} bytes)")]
+    HtmlTooLarge { actual: usize, limit: usize },
+    #[error("page does not look like a LaTeXML paper (no .ltx_document element)")]
+    NotLatexMl,
+    #[error(
+        "extracted HTML text is too short ({chars} < {min} chars); LaTeXML conversion likely failed"
+    )]
+    HtmlTooShort { chars: usize, min: usize },
+    #[error("too many figures in paper ({count} > {limit})")]
+    TooManyFigures { count: usize, limit: usize },
+    #[error("too many unique equations in paper ({count} > {limit})")]
+    TooManyEquations { count: usize, limit: usize },
+    #[error("rasterization error: {0}")]
+    Raster(String),
+    #[error("EPUB archive write error: {0}")]
+    Io(#[from] std::io::Error),
+}
