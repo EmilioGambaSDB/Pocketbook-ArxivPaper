@@ -1,0 +1,14 @@
+id: no-stdout-in-library-crates
+language: rust
+severity: error
+message: "Library crates (arxiv2pb-core, arxiv2pb-net) must use tracing rather than println!/eprintln!."
+files:
+  - "crates/arxiv2pb-core/src/**/*.rs"
+  - "crates/arxiv2pb-net/src/**/*.rs"
+rule:
+  any:
+    - pattern: println!($$$)
+    - pattern: eprintln!($$$)
+    - pattern: print!($$$)
+    - pattern: eprint!($$$)
+    - pattern: dbg!($$$)

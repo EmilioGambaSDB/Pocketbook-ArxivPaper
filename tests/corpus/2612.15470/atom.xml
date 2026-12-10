@@ -1,0 +1,94 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/Y+GMaBvmHtS5a/bCYNlZmDudGiU</id>
+  <title>arXiv Query: search_query=&amp;id_list=2612.15470&amp;start=0&amp;max_results=1</title>
+  <updated>2026-12-10T10:03:05Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=&amp;start=0&amp;max_results=1&amp;id_list=2612.15470" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>1</opensearch:itemsPerPage>
+  <opensearch:totalResults>1</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2612.15470v1</id>
+    <title>Phycoder: Physical Coding Model via Efficient Reinforcement Learning for Generalizable and Native Robot-Use</title>
+    <updated>2026-12-09T18:51:44Z</updated>
+    <link href="https://arxiv.org/abs/2612.15470v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2612.15470v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Turning generalist vision-language models into native robot-use agents via online reinforcement learning promises to unify reasoning and physical control without demonstrations or bespoke action heads. Yet existing end-to-end RL pipelines concatenate every past frame and thought into one growing transcript, spending 33k H100 GPU-hours on LIBERO while hitting 256k context limits, whereas distillation pipelines rely on closed-source teachers and external 3D tools that sacrifice native reasoning. We trace this bottleneck to two root causes: conflating per-turn deliberation depth with cross-turn transcript length, and applying single-state text RL across branching physical trajectories. We present Phycoder, a physical coding model trained directly from binary simulation rewards via SPARK, our efficient robot-use RL framework. Inside a constant Markov state of live RGB views and verified physical receipts, Phycoder compiles scene understanding into executable 6-DoF motion chunks while preserving native &lt;think&gt;, optimized by SPARK through state-aligned credit assignment, balanced thought-action gradients, and frontier self-replay with zero demonstrations, zero 3D tools, and zero manual curricula. Trained from the Qwen3.8-27B base model across all 40 LIBERO tasks from Step 0, Phycoder surpasses PEAR at 75.0% versus 74.4% in 3.1k H100 GPU-hours, using over 10x less compute, 6.8x fewer interaction rounds, and zero context overflow. It further reaches 72.5% zero-shot on LIBERO-Plus, leading PEAR by 10.3 percentage points overall and doubling initial-state robustness to 80.0%.</summary>
+    <category term="cs.RO" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2026-12-09T18:51:44Z</published>
+    <arxiv:primary_category term="cs.RO"/>
+    <author>
+      <name>Xvyuan Liu</name>
+    </author>
+    <author>
+      <name>Honglin Zhang</name>
+    </author>
+    <author>
+      <name>Zhiheng Zheng</name>
+    </author>
+    <author>
+      <name>Zhaolu Wang</name>
+    </author>
+    <author>
+      <name>Zhuohang Li</name>
+    </author>
+    <author>
+      <name>Jingbo Xu</name>
+    </author>
+    <author>
+      <name>Yuwei Du</name>
+    </author>
+    <author>
+      <name>Jianjie Fang</name>
+    </author>
+    <author>
+      <name>Xin Zhang</name>
+    </author>
+    <author>
+      <name>Rongze Tang</name>
+    </author>
+    <author>
+      <name>Wentao Jiang</name>
+    </author>
+    <author>
+      <name>Zinuo Zhang</name>
+    </author>
+    <author>
+      <name>Changxi Wen</name>
+    </author>
+    <author>
+      <name>Xinchang Zhang</name>
+    </author>
+    <author>
+      <name>Zekai Chen</name>
+    </author>
+    <author>
+      <name>Lihong Wang</name>
+    </author>
+    <author>
+      <name>Liangwei Qin</name>
+    </author>
+    <author>
+      <name>Yiping Ma</name>
+    </author>
+    <author>
+      <name>Shuohang Zhang</name>
+    </author>
+    <author>
+      <name>Haisheng Su</name>
+    </author>
+    <author>
+      <name>Fengli Xu</name>
+    </author>
+    <author>
+      <name>Chen Gao</name>
+    </author>
+    <author>
+      <name>Wei Wu</name>
+    </author>
+    <author>
+      <name>Yong Li</name>
+    </author>
+  </entry>
+</feed>

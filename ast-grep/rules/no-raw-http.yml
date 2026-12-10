@@ -1,0 +1,16 @@
+id: no-direct-ureq-outside-policy
+language: rust
+severity: error
+message: "Direct ureq calls are forbidden outside crates/arxiv2pb-net/src/policy.rs (SSRF boundary)."
+ignores:
+  - "crates/arxiv2pb-net/src/policy.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - pattern: ureq::get($$$)
+    - pattern: ureq::post($$$)
+    - pattern: ureq::patch($$$)
+    - pattern: ureq::put($$$)
+    - pattern: ureq::delete($$$)
+    - pattern: ureq::Agent::new_with_config($$$)
+    - pattern: ureq::Agent::new_with_defaults()

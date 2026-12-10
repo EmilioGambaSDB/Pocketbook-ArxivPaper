@@ -1,0 +1,50 @@
+{
+  "arxiv_id": "2612.15470",
+  "title": "Phycoder: Physical Coding Model via Efficient Reinforcement Learning for Generalizable and Native Robot-Use",
+  "authors": [
+    "Xvyuan Liu",
+    "Honglin Zhang",
+    "Zhiheng Zheng",
+    "Zhaolu Wang",
+    "Zhuohang Li",
+    "Jingbo Xu",
+    "Yuwei Du",
+    "Jianjie Fang",
+    "Xin Zhang",
+    "Rongze Tang",
+    "Wentao Jiang",
+    "Zinuo Zhang",
+    "Changxi Wen",
+    "Xinchang Zhang",
+    "Zekai Chen",
+    "Lihong Wang",
+    "Liangwei Qin",
+    "Yiping Ma",
+    "Shuohang Zhang",
+    "Haisheng Su",
+    "Fengli Xu",
+    "Chen Gao",
+    "Wei Wu",
+    "Yong Li"
+  ],
+  "published": "2026-12-09",
+  "primary_category": "cs.RO",
+  "licenses": [
+    "http://creativecommons.org/licenses/by/4.0/"
+  ],
+  "html_url": "https://arxiv.org/html/2612.15470",
+  "base_url": "https://arxiv.org/html/2612.15470",
+  "html_bytes": 187910,
+  "html_sha256": "fe624dd912bf1838ce487c03c22d25903c789fb6e39f8f92e86fc94713a48845",
+  "assets": {
+    "https://arxiv.org/html/2612.15470v1/fig1.png": "e4c2a8aa893ea72e_fig1.png",
+    "https://arxiv.org/html/2612.15470v1/fig2.png": "ad7ac753eaef2708_fig2.png",
+    "https://arxiv.org/html/2612.15470v1/fig3.svg": "e2e218a4ff63c878_fig3.svg",
+    "https://arxiv.org/html/2612.15470v1/fig4.svg": "36f280d8d52988a6_fig4.svg",
+    "https://arxiv.org/html/2612.15470v1/fig5.svg": "c95248cd921a0843_fig5.svg",
+    "https://arxiv.org/html/2612.15470v1/figA1_scaling.svg": "f222fcc70eb50b7c_figA1_scaling.svg",
+    "https://arxiv.org/html/2612.15470v1/figA2_scorecard.svg": "5c83adbafcd5cc04_figA2_scorecard.svg",
+    "https://arxiv.org/html/2612.15470v1/fig_spark_alg.svg": "52e891dafdee0d54_fig_spark_alg.svg",
+    "https://arxiv.org/html/2612.15470v1/figures/logo.jpg": "06b46894ea108a04_logo.jpg"
+  }
+}

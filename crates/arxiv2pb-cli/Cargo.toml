@@ -1,0 +1,18 @@
+[package]
+name = "arxiv2pb-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "arxiv2pb"
+path = "src/main.rs"
+
+[dependencies]
+arxiv2pb-core = { version = "=0.2.0", path = "../arxiv2pb-core" }
+arxiv2pb-net = { version = "=0.2.0", path = "../arxiv2pb-net" }
