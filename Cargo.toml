@@ -33,10 +33,13 @@ cast_sign_loss = "allow"
 
 [workspace.dependencies]
 html5ever = "0.40.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls", "hostname"] }
 mathra = { version = "1.12.0", default-features = false }
+png = "0.18"
 proptest = "1.12"
 rayon = "1.12"
+resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 roxmltree = "0.20"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 thiserror = "2"

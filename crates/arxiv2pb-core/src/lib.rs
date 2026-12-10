@@ -5,6 +5,7 @@ pub mod html;
 pub mod id;
 pub mod math;
 pub mod model;
+pub mod raster;
 
 pub use filename::SafeFilename;
 pub use id::{ArxivId, InvalidArxivId};

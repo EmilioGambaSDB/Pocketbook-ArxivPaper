@@ -11,8 +11,11 @@ workspace = true
 
 [dependencies]
 html5ever.workspace = true
+image.workspace = true
 mathra.workspace = true
+png.workspace = true
 rayon.workspace = true
+resvg.workspace = true
 roxmltree.workspace = true
 thiserror.workspace = true
 url.workspace = true
