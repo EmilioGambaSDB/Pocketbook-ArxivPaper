@@ -15,5 +15,13 @@ test-loopback = []
 [dependencies]
 arxiv2pb-core = { version = "=0.2.0", path = "../arxiv2pb-core" }
 lettre.workspace = true
+percent-encoding.workspace = true
+roxmltree.workspace = true
 rustls.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
 ureq.workspace = true
+url.workspace = true
