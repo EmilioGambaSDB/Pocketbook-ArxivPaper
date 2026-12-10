@@ -13,6 +13,8 @@ workspace = true
 mathra.workspace = true
 rayon.workspace = true
 roxmltree.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 html5ever.workspace = true
+proptest.workspace = true
