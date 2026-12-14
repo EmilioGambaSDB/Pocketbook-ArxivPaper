@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 
-use arxiv2pb_core::html::{extract_and_sanitize, parse_html, transform_and_serialize};
+use arxiv2pb_core::dom::parse_html;
+use arxiv2pb_core::passes::{ChapterXhtml, extract_and_sanitize, transform_and_serialize};
 use arxiv2pb_core::{ArxivId, HtmlSource, PaperMeta};
 use proptest::prelude::*;
 
@@ -54,7 +55,7 @@ fn sample_meta() -> PaperMeta {
     }
 }
 
-fn assert_xhtml_invariants(chapters: &[arxiv2pb_core::html::ChapterXhtml]) {
+fn assert_xhtml_invariants(chapters: &[ChapterXhtml]) {
     assert!(!chapters.is_empty(), "expected at least one chapter");
     let mut global_ids = HashSet::new();
 

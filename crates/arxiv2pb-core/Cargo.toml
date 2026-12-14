@@ -19,6 +19,7 @@ resvg.workspace = true
 roxmltree.workspace = true
 thiserror.workspace = true
 url.workspace = true
+xmlwriter.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

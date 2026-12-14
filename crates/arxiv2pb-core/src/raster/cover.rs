@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::html::arena::push_xml_text;
+use crate::dom::push_xml_text;
 use crate::model::PaperMeta;
 use crate::raster::{RasterError, svg_to_gray4_png_with_compression};
 

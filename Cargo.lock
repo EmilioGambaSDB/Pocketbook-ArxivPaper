@@ -53,6 +53,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "url",
+ "xmlwriter",
  "zip",
 ]
 

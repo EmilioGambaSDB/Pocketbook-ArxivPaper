@@ -10,14 +10,14 @@ use url::Url;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::html::arena::{Arena, Attr, NodeId, Ns, push_xml_attr, push_xml_text};
-use crate::html::{ChapterXhtml, extract_and_sanitize, parse_html, transform_and_serialize};
+use crate::dom::{Dom, NodeId, parse_html, push_xml_attr, push_xml_text};
 use crate::math::{
     MathJob, normalized_dedup_key, render_equations_parallel, render_normalized_svg,
 };
 use crate::model::{
     ConvertError, ConvertOptions, ConvertStats, HtmlSource, Limits, MathFormat, PaperMeta,
 };
+use crate::passes::{ChapterXhtml, extract_and_sanitize, transform_and_serialize};
 use crate::raster::{
     encode_figure, inline_svg_to_gray4_png, make_cover_png, safe_usvg_options,
     svg_to_gray4_png_with_opts,
@@ -255,57 +255,49 @@ pub fn convert_html_to_epub<W: Write + Seek>(
 }
 
 fn process_inline_svgs<W: Write + Seek>(
-    arena: &mut Arena,
+    dom: &mut Dom,
     article: NodeId,
     options: &ConvertOptions,
     archive: &mut EpubArchive<W>,
     stats: &mut ConvertStats,
 ) -> Result<(), ConvertError> {
-    let svgs: Vec<NodeId> = arena
+    let svgs: Vec<NodeId> = dom
         .descendants(article)
         .into_iter()
         .filter(|&id| {
-            arena.element(id).is_some_and(|e| e.tag == "svg")
-                && !arena.has_ancestor(id, |a| a.tag == "math")
+            dom.element(id).is_some_and(|e| e.tag == "svg")
+                && !dom.has_ancestor(id, |a| a.tag == "math")
         })
         .collect();
 
     for svg_id in svgs {
-        if arena.parent(svg_id).is_none() {
+        if dom.parent(svg_id).is_none() {
             continue;
         }
-        let svg_xml = arena.serialize_subtree_xml(svg_id);
+        let svg_xml = dom.serialize_subtree_xml(svg_id);
         if let Ok(png_bytes) = inline_svg_to_gray4_png(&svg_xml, options.max_figure_width()) {
             let href = archive.add_image_asset("svg", "png", "image/png", &png_bytes, false)?;
-            let mut attrs = vec![
-                Attr {
-                    name: "src".to_owned(),
-                    value: href,
-                },
-                Attr {
-                    name: "alt".to_owned(),
-                    value: "figure".to_owned(),
-                },
-                Attr {
-                    name: "class".to_owned(),
-                    value: "figure-svg".to_owned(),
-                },
-            ];
-            if let Some(elem_id) = arena
+            let elem_id = dom
                 .element(svg_id)
                 .and_then(|e| e.attr("id"))
-                .map(str::to_owned)
+                .map(str::to_owned);
+            let img = dom.el(
+                "img",
+                [
+                    ("src", href),
+                    ("alt", "figure".to_owned()),
+                    ("class", "figure-svg".to_owned()),
+                ],
+            );
+            if let Some(eid) = elem_id
+                && let Some(el) = dom.element_mut(img)
             {
-                attrs.push(Attr {
-                    name: "id".to_owned(),
-                    value: elem_id,
-                });
+                el.set_attr("id", eid);
             }
-            let img = arena.new_element("img", Ns::Html, attrs);
-            arena.replace_with(svg_id, img);
+            dom.replace(svg_id, img);
             stats.figures_embedded += 1;
         } else {
-            arena.remove_from_parent(svg_id);
+            dom.remove(svg_id);
             stats.figures_failed += 1;
         }
     }
@@ -324,16 +316,16 @@ struct FigureBatch {
 }
 
 fn collect_external_figure_refs(
-    arena: &Arena,
+    dom: &Dom,
     article: NodeId,
     effective_base: &str,
 ) -> Result<FigureBatch, ConvertError> {
     let base_parsed = Url::parse(effective_base).ok();
-    let imgs: Vec<NodeId> = arena
+    let imgs: Vec<NodeId> = dom
         .descendants(article)
         .into_iter()
         .filter(|&id| {
-            arena.element(id).is_some_and(|e| {
+            dom.element(id).is_some_and(|e| {
                 e.tag == "img"
                     && e.attr("src")
                         .is_some_and(|s| !s.is_empty() && !s.starts_with("images/"))
@@ -346,7 +338,7 @@ fn collect_external_figure_refs(
     let mut node_refs: Vec<(NodeId, Option<usize>)> = Vec::with_capacity(imgs.len());
 
     for img_id in imgs {
-        let raw_src = arena
+        let raw_src = dom
             .element(img_id)
             .and_then(|e| e.attr("src"))
             .unwrap_or("")
@@ -380,7 +372,7 @@ fn collect_external_figure_refs(
 }
 
 fn process_external_figures<W: Write + Seek>(
-    arena: &mut Arena,
+    dom: &mut Dom,
     article: NodeId,
     effective_base: &str,
     fetcher: &dyn FigureFetcher,
@@ -391,7 +383,7 @@ fn process_external_figures<W: Write + Seek>(
     let FigureBatch {
         unique_urls,
         node_refs,
-    } = collect_external_figure_refs(arena, article, effective_base)?;
+    } = collect_external_figure_refs(dom, article, effective_base)?;
     if node_refs.is_empty() {
         return Ok(());
     }
@@ -424,7 +416,7 @@ fn process_external_figures<W: Write + Seek>(
         return Err(err);
     }
 
-    apply_figure_outcomes(arena, &node_refs, &outcomes, stats);
+    apply_figure_outcomes(dom, &node_refs, &outcomes, stats);
     Ok(())
 }
 
@@ -457,7 +449,7 @@ fn encode_and_store_figure<W: Write + Seek>(
 }
 
 fn apply_figure_outcomes(
-    arena: &mut Arena,
+    dom: &mut Dom,
     node_refs: &[(NodeId, Option<usize>)],
     outcomes: &[FigureOutcome],
     stats: &mut ConvertStats,
@@ -468,7 +460,7 @@ fn apply_figure_outcomes(
             .unwrap_or(&FigureOutcome::Failed);
         match outcome {
             FigureOutcome::Embedded(href) => {
-                if let Some(el) = arena.element_mut(img_id) {
+                if let Some(el) = dom.element_mut(img_id) {
                     el.set_attr("src", href.clone());
                     el.remove_attr("height");
                     if el.attr("alt").is_none_or(|a| a.trim().is_empty()) {
@@ -479,7 +471,7 @@ fn apply_figure_outcomes(
             }
             FigureOutcome::Blocked => {
                 replace_with_placeholder(
-                    arena,
+                    dom,
                     img_id,
                     "figure-blocked",
                     "[external figure blocked]",
@@ -487,7 +479,7 @@ fn apply_figure_outcomes(
                 stats.figures_blocked += 1;
             }
             FigureOutcome::Failed => {
-                replace_with_placeholder(arena, img_id, "figure-missing", "[figure unavailable]");
+                replace_with_placeholder(dom, img_id, "figure-missing", "[figure unavailable]");
                 stats.figures_failed += 1;
             }
         }
@@ -502,18 +494,9 @@ fn resolve_figure_url(raw_src: &str, base: Option<&Url>) -> Option<String> {
     matches!(joined.scheme(), "http" | "https").then(|| joined.into())
 }
 
-fn replace_with_placeholder(arena: &mut Arena, target: NodeId, class_name: &str, label: &str) {
-    let span = arena.new_element(
-        "span",
-        Ns::Html,
-        vec![Attr {
-            name: "class".to_owned(),
-            value: class_name.to_owned(),
-        }],
-    );
-    let text_node = arena.new_text(label);
-    arena.append_child(span, text_node);
-    arena.replace_with(target, span);
+fn replace_with_placeholder(dom: &mut Dom, target: NodeId, class_name: &str, label: &str) {
+    let span = dom.el_text("span", [("class", class_name)], label);
+    dom.replace(target, span);
 }
 
 enum EqOutcome {
@@ -538,13 +521,13 @@ struct MathBatch {
     node_refs: Vec<(NodeId, usize)>,
 }
 
-fn collect_unique_math_jobs(arena: &Arena, maths: &[NodeId]) -> Result<MathBatch, ConvertError> {
+fn collect_unique_math_jobs(dom: &Dom, maths: &[NodeId]) -> Result<MathBatch, ConvertError> {
     let mut key_to_idx: HashMap<MathJob, usize> = HashMap::new();
     let mut unique_jobs: Vec<UniqueMathJob> = Vec::new();
     let mut node_refs: Vec<(NodeId, usize)> = Vec::with_capacity(maths.len());
 
     for &m_id in maths {
-        let (alttext, display) = arena
+        let (alttext, display) = dom
             .element(m_id)
             .map(|e| {
                 (
@@ -553,7 +536,7 @@ fn collect_unique_math_jobs(arena: &Arena, maths: &[NodeId]) -> Result<MathBatch
                 )
             })
             .unwrap_or_default();
-        let mathml = arena.serialize_subtree_xml(m_id);
+        let mathml = dom.serialize_subtree_xml(m_id);
         let raw_job = MathJob {
             mathml,
             alttext: alttext.clone(),
@@ -587,18 +570,18 @@ fn collect_unique_math_jobs(arena: &Arena, maths: &[NodeId]) -> Result<MathBatch
 }
 
 fn process_math<W: Write + Seek>(
-    arena: &mut Arena,
+    dom: &mut Dom,
     article: NodeId,
     options: &ConvertOptions,
     archive: &mut EpubArchive<W>,
     stats: &mut ConvertStats,
 ) -> Result<(), ConvertError> {
-    let maths: Vec<NodeId> = arena
+    let maths: Vec<NodeId> = dom
         .descendants(article)
         .into_iter()
         .filter(|&id| {
-            arena.element(id).is_some_and(|e| e.tag == "math")
-                && !arena.has_ancestor(id, |a| a.tag == "math")
+            dom.element(id).is_some_and(|e| e.tag == "math")
+                && !dom.has_ancestor(id, |a| a.tag == "math")
         })
         .collect();
 
@@ -608,7 +591,7 @@ fn process_math<W: Write + Seek>(
 
     if options.math_format() == MathFormat::MathMl {
         for &m_id in &maths {
-            if let Some(el) = arena.element_mut(m_id) {
+            if let Some(el) = dom.element_mut(m_id) {
                 el.set_attr("xmlns", "http://www.w3.org/1998/Math/MathML");
             }
         }
@@ -619,15 +602,15 @@ fn process_math<W: Write + Seek>(
     let MathBatch {
         unique_jobs,
         node_refs,
-    } = collect_unique_math_jobs(arena, &maths)?;
+    } = collect_unique_math_jobs(dom, &maths)?;
     let outcomes = materialize_equations(&unique_jobs, options, archive)?;
 
-    apply_math_outcomes(arena, &node_refs, &outcomes, stats);
+    apply_math_outcomes(dom, &node_refs, &outcomes, stats);
     Ok(())
 }
 
 fn apply_math_outcomes(
-    arena: &mut Arena,
+    dom: &mut Dom,
     node_refs: &[(NodeId, usize)],
     outcomes: &[EqOutcome],
     stats: &mut ConvertStats,
@@ -655,40 +638,29 @@ fn apply_math_outcomes(
                 } else {
                     format!("height:{height_em:.3}em;vertical-align:{valign_em:.3}em")
                 };
-                let mut attrs = vec![
-                    Attr {
-                        name: "src".to_owned(),
-                        value: href.clone(),
-                    },
-                    Attr {
-                        name: "alt".to_owned(),
-                        value: alt.clone(),
-                    },
-                    Attr {
-                        name: "class".to_owned(),
-                        value: cls.to_owned(),
-                    },
-                    Attr {
-                        name: "style".to_owned(),
-                        value: style,
-                    },
-                ];
-                if let Some(elem_id) = arena
+                let elem_id = dom
                     .element(m_id)
                     .and_then(|e| e.attr("id"))
-                    .map(str::to_owned)
+                    .map(str::to_owned);
+                let img = dom.el(
+                    "img",
+                    [
+                        ("src", href.clone()),
+                        ("alt", alt.clone()),
+                        ("class", cls.to_owned()),
+                        ("style", style),
+                    ],
+                );
+                if let Some(eid) = elem_id
+                    && let Some(el) = dom.element_mut(img)
                 {
-                    attrs.push(Attr {
-                        name: "id".to_owned(),
-                        value: elem_id,
-                    });
+                    el.set_attr("id", eid);
                 }
-                let img = arena.new_element("img", Ns::Html, attrs);
-                arena.replace_with(m_id, img);
+                dom.replace(m_id, img);
                 stats.math_rendered += 1;
             }
             EqOutcome::Fallback(readable) => {
-                replace_with_placeholder(arena, m_id, "math-fallback", readable);
+                replace_with_placeholder(dom, m_id, "math-fallback", readable);
                 stats.math_failed += 1;
             }
         }

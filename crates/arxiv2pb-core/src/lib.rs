@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
 
+pub mod dom;
 pub mod epub;
 pub mod filename;
-pub mod html;
 pub mod id;
 pub mod math;
 pub mod model;
+pub mod passes;
 pub mod raster;
 
 pub use epub::{FigureFetchError, FigureFetcher, convert_html_to_epub};
