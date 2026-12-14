@@ -1,0 +1,50 @@
+name: Release binary
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional tag name when building a test artifact manually
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build stripped release binary and verify <= 10 MiB glibc-only budget
+        run: |
+          cargo build --release --locked --bin arxiv2pb
+          size="$(stat -c '%s' target/release/arxiv2pb)"
+          echo "Binary size: ${size} bytes"
+          test "$size" -le $((10 * 1024 * 1024))
+          ldd target/release/arxiv2pb
+          ! ldd target/release/arxiv2pb | grep -E 'lib(ssl|crypto|cairo|xml2|png|jpeg|z\.so)'
+          mkdir -p dist
+          cp target/release/arxiv2pb dist/arxiv2pb-x86_64-unknown-linux-gnu
+          (cd dist && sha256sum arxiv2pb-x86_64-unknown-linux-gnu > arxiv2pb-x86_64-unknown-linux-gnu.sha256)
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: arxiv2pb-x86_64-unknown-linux-gnu
+          path: dist/
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/arxiv2pb-x86_64-unknown-linux-gnu
+            dist/arxiv2pb-x86_64-unknown-linux-gnu.sha256

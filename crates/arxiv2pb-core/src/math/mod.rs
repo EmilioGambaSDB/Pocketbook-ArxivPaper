@@ -79,7 +79,7 @@ pub fn render_equation_svg(
     render_normalized_svg(&norm, &job.alttext, max_width_em)
 }
 
-fn render_normalized_svg(
+pub(crate) fn render_normalized_svg(
     norm: &MathJob,
     raw_alttext: &str,
     max_width_em: Option<f32>,

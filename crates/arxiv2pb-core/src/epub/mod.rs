@@ -12,11 +12,16 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::html::arena::{Arena, Attr, NodeId, Ns, push_xml_attr, push_xml_text};
 use crate::html::{ChapterXhtml, extract_and_sanitize, parse_html, transform_and_serialize};
-use crate::math::{MathJob, RenderedEqSvg, normalized_dedup_key, render_equations_parallel};
+use crate::math::{
+    MathJob, normalized_dedup_key, render_equations_parallel, render_normalized_svg,
+};
 use crate::model::{
     ConvertError, ConvertOptions, ConvertStats, HtmlSource, Limits, MathFormat, PaperMeta,
 };
-use crate::raster::{encode_figure, inline_svg_to_gray4_png, make_cover_png, svg_to_gray4_png};
+use crate::raster::{
+    encode_figure, inline_svg_to_gray4_png, make_cover_png, safe_usvg_options,
+    svg_to_gray4_png_with_opts,
+};
 
 const EPUB_CSS: &str = include_str!("../epub.css");
 
@@ -153,7 +158,7 @@ fn stored_opts() -> SimpleFileOptions {
 fn deflated_opts() -> SimpleFileOptions {
     SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(9))
+        .compression_level(Some(6))
 }
 
 fn zip_to_io(err: &zip::result::ZipError) -> ConvertError {
@@ -178,6 +183,7 @@ pub fn convert_html_to_epub<W: Write + Seek>(
         });
     }
 
+    let t_parse = std::time::Instant::now();
     let mut arena = parse_html(html_bytes);
     let (article, effective_base) = extract_and_sanitize(&mut arena, base_url, meta)?;
 
@@ -190,15 +196,21 @@ pub fn convert_html_to_epub<W: Write + Seek>(
     }
 
     let mut archive = EpubArchive::new(writer)?;
-    let mut stats = ConvertStats::default();
+    let mut stats = ConvertStats {
+        parse_ms: t_parse.elapsed().as_millis() as u32,
+        ..ConvertStats::default()
+    };
 
+    let t_cover = std::time::Instant::now();
     if options.include_cover() {
         let cover_png = make_cover_png(meta).map_err(|e| ConvertError::Raster(e.to_string()))?;
         archive.write_entry("EPUB/images/cover.png", &cover_png, false)?;
         archive.write_entry("EPUB/cover.xhtml", COVER_XHTML.as_bytes(), true)?;
     }
+    stats.cover_ms = t_cover.elapsed().as_millis() as u32;
 
     // 1. Rasterize any remaining pure-vector inline <svg> drawings (outside <math>).
+    let t_figs = std::time::Instant::now();
     process_inline_svgs(&mut arena, article, options, &mut archive, &mut stats)?;
 
     // 2. Fetch external figures concurrently via `fetcher`, decoding/encoding & streaming 1-at-a-time.
@@ -211,11 +223,15 @@ pub fn convert_html_to_epub<W: Write + Seek>(
         &mut archive,
         &mut stats,
     )?;
+    stats.figures_ms = t_figs.elapsed().as_millis() as u32;
 
     // 3. Render equations in parallel (`mathra` + `rayon` + 4-bit grayscale PNG / SVG / MathML).
+    let t_math = std::time::Instant::now();
     process_math(&mut arena, article, options, &mut archive, &mut stats)?;
+    stats.math_ms = t_math.elapsed().as_millis() as u32;
 
     // 4. Structural transforms, chapter splitting, footnotes, ID dedup, link rewriting, XHTML 5.
+    let t_write = std::time::Instant::now();
     let chapters = transform_and_serialize(&mut arena, article, meta, source);
     stats.chapters = chapters.len();
 
@@ -234,6 +250,7 @@ pub fn convert_html_to_epub<W: Write + Seek>(
     archive.write_entry("EPUB/content.opf", content_opf.as_bytes(), true)?;
 
     stats.epub_bytes = archive.finish()?;
+    stats.write_ms = t_write.elapsed().as_millis() as u32;
     Ok(stats)
 }
 
@@ -392,7 +409,7 @@ fn process_external_figures<W: Write + Seek>(
             Err(FigureFetchError::BlockedHost(_)) => FigureOutcome::Blocked,
             Err(FigureFetchError::Failed(_)) => FigureOutcome::Failed,
             Ok(raw_bytes) => {
-                match encode_and_store_figure(&unique_urls[idx], raw_bytes, options, archive) {
+                match encode_and_store_figure(&unique_urls[idx], &raw_bytes, options, archive) {
                     Ok(outcome) => outcome,
                     Err(e) => {
                         io_err = Some(e);
@@ -413,7 +430,7 @@ fn process_external_figures<W: Write + Seek>(
 
 fn encode_and_store_figure<W: Write + Seek>(
     url: &str,
-    raw_bytes: Vec<u8>,
+    raw_bytes: &[u8],
     options: &ConvertOptions,
     archive: &mut EpubArchive<W>,
 ) -> Result<FigureOutcome, ConvertError> {
@@ -422,14 +439,13 @@ fn encode_and_store_figure<W: Write + Seek>(
     }
     let is_svg_hint = url.to_ascii_lowercase().ends_with(".svg");
     let Ok(encoded) = encode_figure(
-        &raw_bytes,
+        raw_bytes,
         is_svg_hint,
         options.figure_color(),
         options.max_figure_width(),
     ) else {
         return Ok(FigureOutcome::Failed);
     };
-    drop(raw_bytes);
     let href = archive.add_image_asset(
         "fig",
         encoded.ext,
@@ -512,14 +528,19 @@ enum EqOutcome {
     Fallback(String),
 }
 
+struct UniqueMathJob {
+    norm: MathJob,
+    raw_alttext: String,
+}
+
 struct MathBatch {
-    unique_jobs: Vec<MathJob>,
+    unique_jobs: Vec<UniqueMathJob>,
     node_refs: Vec<(NodeId, usize)>,
 }
 
 fn collect_unique_math_jobs(arena: &Arena, maths: &[NodeId]) -> Result<MathBatch, ConvertError> {
     let mut key_to_idx: HashMap<MathJob, usize> = HashMap::new();
-    let mut unique_jobs: Vec<MathJob> = Vec::new();
+    let mut unique_jobs: Vec<UniqueMathJob> = Vec::new();
     let mut node_refs: Vec<(NodeId, usize)> = Vec::with_capacity(maths.len());
 
     for &m_id in maths {
@@ -535,7 +556,7 @@ fn collect_unique_math_jobs(arena: &Arena, maths: &[NodeId]) -> Result<MathBatch
         let mathml = arena.serialize_subtree_xml(m_id);
         let raw_job = MathJob {
             mathml,
-            alttext,
+            alttext: alttext.clone(),
             display,
         };
         let dedup = normalized_dedup_key(&raw_job);
@@ -549,8 +570,11 @@ fn collect_unique_math_jobs(arena: &Arena, maths: &[NodeId]) -> Result<MathBatch
                     limit: Limits::MAX_UNIQUE_EQUATIONS,
                 });
             }
-            key_to_idx.insert(dedup, next);
-            unique_jobs.push(raw_job);
+            key_to_idx.insert(dedup.clone(), next);
+            unique_jobs.push(UniqueMathJob {
+                norm: dedup,
+                raw_alttext: alttext,
+            });
             next
         };
         node_refs.push((m_id, idx));
@@ -596,8 +620,7 @@ fn process_math<W: Write + Seek>(
         unique_jobs,
         node_refs,
     } = collect_unique_math_jobs(arena, &maths)?;
-    let rendered = render_equations_parallel(&unique_jobs, Some(options.eq_max_width_em()));
-    let outcomes = materialize_equations(&unique_jobs, rendered, options.math_format(), archive)?;
+    let outcomes = materialize_equations(&unique_jobs, options, archive)?;
 
     apply_math_outcomes(arena, &node_refs, &outcomes, stats);
     Ok(())
@@ -672,43 +695,71 @@ fn apply_math_outcomes(
     }
 }
 
+struct RasterizedEq {
+    width_em: f32,
+    height_em: f32,
+    valign_em: f32,
+    speech: String,
+    png_bytes: Vec<u8>,
+}
+
 fn materialize_equations<W: Write + Seek>(
-    jobs: &[MathJob],
-    rendered: Vec<Result<RenderedEqSvg, crate::math::MathFallback>>,
-    format: MathFormat,
+    jobs: &[UniqueMathJob],
+    options: &ConvertOptions,
     archive: &mut EpubArchive<W>,
 ) -> Result<Vec<EqOutcome>, ConvertError> {
-    match format {
+    let max_width = Some(options.eq_max_width_em());
+    match options.math_format() {
         MathFormat::Png4Bit => {
-            let rasterized: Vec<Result<(RenderedEqSvg, Vec<u8>), String>> = rendered
-                .into_par_iter()
-                .zip(jobs.par_iter())
-                .map(|(res, job)| match res {
-                    Ok(eq) => {
-                        let w_px = (eq.width_em * Limits::EQ_PX_PER_EM).ceil().max(1.0) as u32;
-                        let h_px = (eq.height_em * Limits::EQ_PX_PER_EM).ceil().max(1.0) as u32;
-                        match svg_to_gray4_png(&eq.svg, w_px, h_px) {
-                            Ok(png) => Ok((eq, png)),
-                            Err(_) => Err(fallback_label(job)),
+            // Single fused rayon pass: mathra SVG layout -> immediate 4-bit PNG rasterization
+            // reusing one usvg::Options per worker thread and dropping intermediate SVGs immediately.
+            let rasterized: Vec<Result<RasterizedEq, String>> = jobs
+                .par_iter()
+                .map_init(safe_usvg_options, |opts, job| {
+                    match render_normalized_svg(&job.norm, &job.raw_alttext, max_width) {
+                        Ok(eq) => {
+                            let w_px = (eq.width_em * Limits::EQ_PX_PER_EM).ceil().max(1.0) as u32;
+                            let h_px = (eq.height_em * Limits::EQ_PX_PER_EM).ceil().max(1.0) as u32;
+                            match svg_to_gray4_png_with_opts(
+                                &eq.svg,
+                                w_px,
+                                h_px,
+                                png::Compression::Balanced,
+                                opts,
+                            ) {
+                                Ok(png_bytes) => Ok(RasterizedEq {
+                                    width_em: eq.width_em,
+                                    height_em: eq.height_em,
+                                    valign_em: eq.valign_em,
+                                    speech: eq.speech,
+                                    png_bytes,
+                                }),
+                                Err(_) => Err(fallback_label(&job.norm, &job.raw_alttext)),
+                            }
                         }
+                        Err(fb) => Err(fb.readable_text),
                     }
-                    Err(fb) => Err(fb.readable_text),
                 })
                 .collect();
 
             let mut out = Vec::with_capacity(rasterized.len());
             for (res, job) in rasterized.into_iter().zip(jobs.iter()) {
                 match res {
-                    Ok((eq, png_bytes)) => {
-                        let href =
-                            archive.add_image_asset("eq", "png", "image/png", &png_bytes, false)?;
+                    Ok(eq) => {
+                        let href = archive.add_image_asset(
+                            "eq",
+                            "png",
+                            "image/png",
+                            &eq.png_bytes,
+                            false,
+                        )?;
                         out.push(EqOutcome::Asset {
                             href,
                             width_em: eq.width_em,
                             height_em: eq.height_em,
                             valign_em: eq.valign_em,
-                            alt: eq_alt_text(&eq.speech, &job.alttext),
-                            display: job.display,
+                            alt: eq_alt_text(&eq.speech, &job.raw_alttext),
+                            display: job.norm.display,
                         });
                     }
                     Err(fb) => out.push(EqOutcome::Fallback(fb)),
@@ -717,6 +768,8 @@ fn materialize_equations<W: Write + Seek>(
             Ok(out)
         }
         MathFormat::Svg => {
+            let raw_jobs: Vec<MathJob> = jobs.iter().map(|j| j.norm.clone()).collect();
+            let rendered = render_equations_parallel(&raw_jobs, max_width);
             let mut out = Vec::with_capacity(rendered.len());
             for (res, job) in rendered.into_iter().zip(jobs.iter()) {
                 match res {
@@ -733,8 +786,8 @@ fn materialize_equations<W: Write + Seek>(
                             width_em: eq.width_em,
                             height_em: eq.height_em,
                             valign_em: eq.valign_em,
-                            alt: eq_alt_text(&eq.speech, &job.alttext),
-                            display: job.display,
+                            alt: eq_alt_text(&eq.speech, &job.raw_alttext),
+                            display: job.norm.display,
                         });
                     }
                     Err(fb) => out.push(EqOutcome::Fallback(fb.readable_text)),
@@ -746,10 +799,15 @@ fn materialize_equations<W: Write + Seek>(
     }
 }
 
-fn fallback_label(job: &MathJob) -> String {
-    let trimmed = job.alttext.trim();
+fn fallback_label(norm: &MathJob, raw_alttext: &str) -> String {
+    let trimmed = raw_alttext.trim();
     if trimmed.is_empty() {
-        "[equation]".to_owned()
+        let n = norm.alttext.trim();
+        if n.is_empty() {
+            "[math]".to_owned()
+        } else {
+            n.to_owned()
+        }
     } else {
         trimmed.to_owned()
     }

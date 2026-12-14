@@ -151,6 +151,11 @@ pub struct ConvertStats {
     pub figures_blocked: usize,
     pub chapters: usize,
     pub epub_bytes: u64,
+    pub parse_ms: u32,
+    pub cover_ms: u32,
+    pub figures_ms: u32,
+    pub math_ms: u32,
+    pub write_ms: u32,
 }
 
 #[derive(Debug, Error)]

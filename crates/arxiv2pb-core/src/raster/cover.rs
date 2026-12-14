@@ -14,7 +14,7 @@ const CONTENT_W: f32 = (COVER_W - 2 * MARGIN) as f32;
 /// Generates a deterministic, high-contrast `1072×1448` 4-bit grayscale PNG cover for PocketBook shelves.
 pub fn make_cover_png(meta: &PaperMeta) -> Result<Vec<u8>, RasterError> {
     let svg = build_cover_svg(meta);
-    svg_to_gray4_png_with_compression(&svg, COVER_W, COVER_H, png::Compression::High)
+    svg_to_gray4_png_with_compression(&svg, COVER_W, COVER_H, png::Compression::Balanced)
 }
 
 fn build_cover_svg(meta: &PaperMeta) -> String {

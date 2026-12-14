@@ -1,9 +1,6 @@
-__pycache__/
-*.egg-info/
-.pytest_cache/
-node_modules/
-out/
-*.epub
-.env
-.cache/
 target/
+out/
+dist/
+.cache/
+.env
+*.epub

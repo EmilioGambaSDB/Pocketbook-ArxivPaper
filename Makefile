@@ -4,12 +4,17 @@ check:
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	ast-grep scan
-	cargo test --workspace
+	cargo test --lib --workspace
+	cargo test -p arxiv2pb-core --test id_and_filename_props --test html_invariants --test raster_and_cover
+	cargo test -p arxiv2pb-net --test loopback_security_and_protocols
+	cargo test -p arxiv2pb-cli --test cli_e2e
 
 audit:
 	cargo deny check
 	@echo "==> Checking SHA-pinned GitHub Actions..."
 	@! grep -rnE 'uses:[[:space:]]+[^#[:space:]]+@(v[0-9]|main|master)' .github/workflows/
+	@echo "==> Checking zero legacy Python/Node manifests or scripts..."
+	@! git ls-files '*.py' '*package.json' '*package-lock.json' 'pyproject.toml' | grep -q .
 	@echo "==> Scanning tracked files for secret patterns..."
 	@! git grep -nE 'AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH|PGP) PRIVATE KEY-----|ghp_[A-Za-z0-9]{36}'
 

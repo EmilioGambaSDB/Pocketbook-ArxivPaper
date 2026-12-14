@@ -1,6 +1,7 @@
 # Hourly: convert and send every Zotero item tagged "to-pocketbook" (configurable),
 # then re-tag it "sent-to-pocketbook". Does nothing until the Zotero secrets are set.
 name: Zotero inbox to PocketBook
+
 on:
   schedule:
     - cron: "17 * * * *"
@@ -11,6 +12,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 concurrency:
   group: zotero-sync
   cancel-in-progress: false
@@ -18,7 +22,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     env:
       ZOTERO_API_KEY: ${{ secrets.ZOTERO_API_KEY }}
       ZOTERO_USER_ID: ${{ secrets.ZOTERO_USER_ID }}
@@ -43,33 +47,46 @@ jobs:
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
-        if: steps.cfg.outputs.enabled == 'true'
-      - name: Check inbox
+
+      - name: Check inbox (1-second curl pre-check before restoring Rust cache)
         id: inbox
         if: steps.cfg.outputs.enabled == 'true'
         run: |
-          python3 - <<'PY'
-          import json, os, urllib.parse, urllib.request
-          group = os.environ.get("ZOTERO_GROUP_ID")
-          lib = f"groups/{group}" if group else f"users/{os.environ['ZOTERO_USER_ID']}"
-          coll = os.environ.get("ZOTERO_COLLECTION")
-          path = f"collections/{coll}/items/top" if coll else "items/top"
-          params = {"limit": 1, "format": "keys"}
-          if not coll:
-              params["tag"] = os.environ.get("ZOTERO_INBOX_TAG") or "to-pocketbook"
-          req = urllib.request.Request(
-              f"https://api.zotero.org/{lib}/{path}?{urllib.parse.urlencode(params)}",
-              headers={"Zotero-API-Key": os.environ["ZOTERO_API_KEY"], "Zotero-API-Version": "3"},
-          )
-          with urllib.request.urlopen(req, timeout=60) as resp:
-              n = int(resp.headers.get("Total-Results", "0"))
-          print(f"{n} item(s) in the inbox")
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"pending={'true' if n else 'false'}\n")
-          PY
-      - uses: ./.github/actions/setup
+          if [ -n "$ZOTERO_GROUP_ID" ]; then
+            lib="groups/$ZOTERO_GROUP_ID"
+          else
+            lib="users/$ZOTERO_USER_ID"
+          fi
+          if [ -n "$ZOTERO_COLLECTION" ]; then
+            url="https://api.zotero.org/${lib}/collections/${ZOTERO_COLLECTION}/items/top"
+            query=(--data-urlencode "limit=1" --data-urlencode "format=keys")
+          else
+            tag="${ZOTERO_INBOX_TAG:-to-pocketbook}"
+            url="https://api.zotero.org/${lib}/items/top"
+            query=(--data-urlencode "limit=1" --data-urlencode "format=keys" --data-urlencode "tag=${tag}")
+          fi
+          hdrs="$(curl -fsS --max-time 30 -D - -o /dev/null --get "$url" "${query[@]}" \
+            -H "Zotero-API-Version: 3" \
+            -K <(printf 'header = "Zotero-API-Key: %s"\n' "$ZOTERO_API_KEY"))"
+          n="$(printf '%s\n' "$hdrs" | awk -F': ' 'tolower($1)=="total-results" { gsub(/\r/, "", $2); print $2; exit }')"
+          n="${n:-0}"
+          echo "${n} item(s) in the inbox"
+          if [ "$n" -gt 0 ]; then
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.inbox.outputs.pending == 'true'
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.inbox.outputs.pending == 'true'
+
+      - name: Build arxiv2pb
+        if: steps.inbox.outputs.pending == 'true'
+        run: cargo build --release --locked --bin arxiv2pb
+
       - name: Convert, send and re-tag
         if: steps.inbox.outputs.pending == 'true'
         env:
@@ -77,8 +94,9 @@ jobs:
         run: |
           args=()
           [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
-          arxiv2pb zotero-sync "${args[@]}" -o out
-      - uses: actions/upload-artifact@v4
+          ./target/release/arxiv2pb zotero-sync "${args[@]}" -o out
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && steps.inbox.outputs.pending == 'true'
         with:
           name: papers
