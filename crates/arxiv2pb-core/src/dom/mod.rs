@@ -7,7 +7,7 @@ pub mod xml;
 
 pub use node::{Element, Node, NodeId, NodeKind, Ns};
 pub use parse::parse_html;
-pub use xml::{push_xml_attr, push_xml_text, serialize_node};
+pub use xml::{XmlBuilder, push_xml_attr, push_xml_text, serialize_node};
 
 #[derive(Debug, Clone)]
 pub struct Dom {

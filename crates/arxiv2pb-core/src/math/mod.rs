@@ -84,71 +84,44 @@ pub(crate) fn render_normalized_svg(
     raw_alttext: &str,
     max_width_em: Option<f32>,
 ) -> Result<RenderedEqSvg, MathFallback> {
-    let line_break = if norm.display { max_width_em } else { None };
+    let line_break = norm.display.then_some(max_width_em).flatten();
+    let run = |src: &str, input, strict, tier| {
+        (!src.is_empty())
+            .then(|| try_mathra(src, input, norm.display, strict, line_break, tier))
+            .flatten()
+    };
 
-    if !norm.mathml.is_empty()
-        && let Some(rendered) = try_mathra(
+    for (src, input, tier) in [
+        (
             &norm.mathml,
             mathra::Input::MathMl,
-            norm.display,
-            true,
-            line_break,
             RenderTier::StrictMathMl,
-        )
-        && rendered.warnings.is_empty()
-    {
-        return Ok(rendered);
-    }
-
-    if !norm.alttext.is_empty()
-        && let Some(rendered) = try_mathra(
-            &norm.alttext,
-            mathra::Input::Latex,
-            norm.display,
-            true,
-            line_break,
-            RenderTier::StrictLatex,
-        )
-        && rendered.warnings.is_empty()
-    {
-        return Ok(rendered);
-    }
-
-    let tol_mml = (!norm.mathml.is_empty())
-        .then(|| {
-            try_mathra(
-                &norm.mathml,
-                mathra::Input::MathMl,
-                norm.display,
-                false,
-                line_break,
-                RenderTier::TolerantMathMl,
-            )
-        })
-        .flatten();
-    let tol_tex = (!norm.alttext.is_empty())
-        .then(|| {
-            try_mathra(
-                &norm.alttext,
-                mathra::Input::Latex,
-                norm.display,
-                false,
-                line_break,
-                RenderTier::TolerantLatex,
-            )
-        })
-        .flatten();
-
-    match (tol_mml, tol_tex) {
-        (Some(a), Some(b)) => {
-            if a.warnings.len() <= b.warnings.len() {
-                Ok(a)
-            } else {
-                Ok(b)
-            }
+        ),
+        (&norm.alttext, mathra::Input::Latex, RenderTier::StrictLatex),
+    ] {
+        if let Some(eq) = run(src, input, true, tier)
+            && eq.warnings.is_empty()
+        {
+            return Ok(eq);
         }
+    }
+
+    let tol_mml = run(
+        &norm.mathml,
+        mathra::Input::MathMl,
+        false,
+        RenderTier::TolerantMathMl,
+    );
+    let tol_tex = run(
+        &norm.alttext,
+        mathra::Input::Latex,
+        false,
+        RenderTier::TolerantLatex,
+    );
+    match (tol_mml, tol_tex) {
+        (Some(a), Some(b)) if a.warnings.len() <= b.warnings.len() => Ok(a),
+        (Some(_) | None, Some(b)) => Ok(b),
         (Some(a), None) => Ok(a),
-        (None, Some(b)) => Ok(b),
         (None, None) => Err(MathFallback {
             readable_text: if norm.alttext.is_empty() {
                 raw_alttext.to_owned()
@@ -187,13 +160,10 @@ fn try_mathra(
         ..mathra::Options::default()
     };
     let out = mathra::convert(src, &opts).ok()?;
-    if out.svg.is_empty() || !out.svg.contains("<svg") {
-        return None;
-    }
-    let has_drawing = out.svg.contains("<path")
-        || out.svg.contains("<use")
-        || out.svg.contains("<rect")
-        || out.svg.contains("<line");
+    let has_drawing = out.svg.contains("<svg")
+        && ["<path", "<use", "<rect", "<line"]
+            .iter()
+            .any(|tok| out.svg.contains(tok));
     if !has_drawing {
         return None;
     }
@@ -215,14 +185,15 @@ fn try_mathra(
 }
 
 fn clean_speech(raw: &str) -> String {
-    let stripped = raw.replace('\u{200b}', " ");
-    stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+    raw.replace('\u{200b}', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn parse_svg_metrics(svg: &str) -> Option<(f32, f32, f32)> {
     let start = svg.find("<svg")?;
-    let end = start + svg[start..].find('>')?;
-    let header = &svg[start..end];
+    let header = &svg[start..start + svg[start..].find('>')?];
     let width_em = extract_em_attr(header, "width=\"")?;
     let height_em = extract_em_attr(header, "height=\"")?;
     let valign_em = extract_style_em(header, "vertical-align:").unwrap_or(0.0);
@@ -230,24 +201,18 @@ fn parse_svg_metrics(svg: &str) -> Option<(f32, f32, f32)> {
 }
 
 fn extract_em_attr(header: &str, needle: &str) -> Option<f32> {
-    let idx = header.find(needle)? + needle.len();
-    let rest = &header[idx..];
-    let end = rest.find('"')?;
-    let val = rest[..end].trim().strip_suffix("em")?;
+    let rest = &header[header.find(needle)? + needle.len()..];
+    let val = rest[..rest.find('"')?].trim().strip_suffix("em")?;
     val.parse::<f32>()
         .ok()
         .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 fn extract_style_em(header: &str, prop: &str) -> Option<f32> {
-    let style_start = header.find("style=\"")? + "style=\"".len();
-    let style_rest = &header[style_start..];
-    let style_end = style_rest.find('"')?;
-    let style = &style_rest[..style_end];
-    let prop_start = style.find(prop)? + prop.len();
-    let after = style[prop_start..].trim_start();
-    let em_pos = after.find("em")?;
-    after[..em_pos]
+    let style_rest = &header[header.find("style=\"")? + "style=\"".len()..];
+    let style = &style_rest[..style_rest.find('"')?];
+    let after = style[style.find(prop)? + prop.len()..].trim_start();
+    after[..after.find("em")?]
         .trim()
         .parse::<f32>()
         .ok()

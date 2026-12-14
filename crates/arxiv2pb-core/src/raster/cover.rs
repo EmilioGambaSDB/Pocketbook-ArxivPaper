@@ -2,9 +2,9 @@
 
 use std::fmt::Write as _;
 
-use crate::dom::push_xml_text;
+use crate::dom::XmlBuilder;
 use crate::model::PaperMeta;
-use crate::raster::{RasterError, svg_to_gray4_png_with_compression};
+use crate::raster::{RasterError, svg_to_gray4_png};
 
 const COVER_W: u32 = 1072;
 const COVER_H: u32 = 1448;
@@ -13,98 +13,150 @@ const CONTENT_W: f32 = (COVER_W - 2 * MARGIN) as f32;
 
 /// Generates a deterministic, high-contrast `1072×1448` 4-bit grayscale PNG cover for PocketBook shelves.
 pub fn make_cover_png(meta: &PaperMeta) -> Result<Vec<u8>, RasterError> {
-    let svg = build_cover_svg(meta);
-    svg_to_gray4_png_with_compression(&svg, COVER_W, COVER_H, png::Compression::Balanced)
+    svg_to_gray4_png(&build_cover_svg(meta), COVER_W, COVER_H)
 }
 
 fn build_cover_svg(meta: &PaperMeta) -> String {
-    let mut svg = String::with_capacity(4096);
-    svg.push_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1072" height="1448" viewBox="0 0 1072 1448">"#);
-    // Pure white page background + high-contrast top black header banner.
-    svg.push_str(r##"<rect x="0" y="0" width="1072" height="1448" fill="#ffffff"/>"##);
-    svg.push_str(r##"<rect x="0" y="0" width="1072" height="150" fill="#000000"/>"##);
-
-    // Header arXiv ID label.
-    svg.push_str(
-        r##"<text x="80" y="96" font-family="ArxivSans" font-weight="bold" font-size="48" fill="#ffffff">arXiv:"##,
+    let mut x = XmlBuilder::with_capacity(4096);
+    let margin_s = MARGIN.to_string();
+    let rule_x2 = (COVER_W - MARGIN).to_string();
+    x.open(
+        "svg",
+        &[
+            ("xmlns", "http://www.w3.org/2000/svg"),
+            ("width", "1072"),
+            ("height", "1448"),
+            ("viewBox", "0 0 1072 1448"),
+        ],
     );
-    push_xml_text(&mut svg, meta.arxiv_id.as_str());
-    svg.push_str("</text>");
-
-    // Title block.
-    let title_clean = collapse_ws(&meta.title);
-    let title_size: u32 = if title_clean.chars().count() < 70 {
-        72
-    } else if title_clean.chars().count() < 140 {
-        58
-    } else {
-        48
-    };
-    let title_lines = wrap_text(&title_clean, title_size as f32, CONTENT_W, 8);
-    let line_step = ((title_size as f32) * 1.28).round() as u32;
-    let mut y = 240 + title_size;
-
-    for line in &title_lines {
-        let _ = write!(
-            svg,
-            r##"<text x="{MARGIN}" y="{y}" font-family="ArxivSerif" font-weight="bold" font-size="{title_size}" fill="#000000">"##
-        );
-        push_xml_text(&mut svg, line);
-        svg.push_str("</text>");
-        y += line_step;
-    }
-
-    // Divider rule.
-    y = y.saturating_sub(line_step / 3) + 46;
-    let rule_x2 = COVER_W - MARGIN;
-    let _ = write!(
-        svg,
-        r##"<line x1="{MARGIN}" y1="{y}" x2="{rule_x2}" y2="{y}" stroke="#000000" stroke-width="4"/>"##
+    x.empty(
+        "rect",
+        &[
+            ("x", "0"),
+            ("y", "0"),
+            ("width", "1072"),
+            ("height", "1448"),
+            ("fill", "#ffffff"),
+        ],
+    );
+    x.empty(
+        "rect",
+        &[
+            ("x", "0"),
+            ("y", "0"),
+            ("width", "1072"),
+            ("height", "150"),
+            ("fill", "#000000"),
+        ],
+    );
+    x.elem(
+        "text",
+        &[
+            ("x", &margin_s),
+            ("y", "96"),
+            ("font-family", "ArxivSans"),
+            ("font-weight", "bold"),
+            ("font-size", "48"),
+            ("fill", "#ffffff"),
+        ],
+        &format!("arXiv:{}", meta.arxiv_id.as_str()),
     );
 
-    // Authors block (show up to 8 authors so papers like 1706.03762 list every author cleanly).
+    let mut y = write_title_block(&mut x, &meta.title, &margin_s);
+    let y_s = y.to_string();
+    x.empty(
+        "line",
+        &[
+            ("x1", &margin_s),
+            ("y1", &y_s),
+            ("x2", &rule_x2),
+            ("y2", &y_s),
+            ("stroke", "#000000"),
+            ("stroke-width", "4"),
+        ],
+    );
+
     y += 80;
-    let author_text = format_authors(&meta.authors);
-    if !author_text.is_empty() {
-        let author_size = 38u32;
-        let author_lines = wrap_text(&author_text, author_size as f32, CONTENT_W, 6);
-        for line in &author_lines {
-            if y > COVER_H - 180 {
-                break;
-            }
-            let _ = write!(
-                svg,
-                r##"<text x="{MARGIN}" y="{y}" font-family="ArxivSerif" font-size="{author_size}" fill="#333333">"##
-            );
-            push_xml_text(&mut svg, line);
-            svg.push_str("</text>");
-            y += 54;
-        }
-    }
+    write_authors_block(&mut x, &meta.authors, &margin_s, y);
+    write_footer_line(&mut x, meta, &margin_s);
+    x.close("svg");
+    x.into_string()
+}
 
-    // Footer metadata line.
-    let mut footer_parts: Vec<&str> = Vec::new();
-    if let Some(cat) = meta
-        .primary_category
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        footer_parts.push(cat.trim());
-    }
-    if let Some(pub_date) = meta.published.as_deref().filter(|s| !s.trim().is_empty()) {
-        footer_parts.push(pub_date.trim());
-    }
-    if !footer_parts.is_empty() {
-        let footer = footer_parts.join(" · ");
-        svg.push_str(
-            r##"<text x="80" y="1360" font-family="ArxivSans" font-size="36" fill="#444444">"##,
+fn write_title_block(x: &mut XmlBuilder, raw_title: &str, margin_s: &str) -> u32 {
+    let clean = collapse_ws(raw_title);
+    let size: u32 = match clean.chars().count() {
+        0..=69 => 72,
+        70..=139 => 58,
+        _ => 48,
+    };
+    let size_s = size.to_string();
+    let step = ((size as f32) * 1.28).round() as u32;
+    let mut y = 240 + size;
+    for line in wrap_text(&clean, size as f32, CONTENT_W, 8) {
+        let y_s = y.to_string();
+        x.elem(
+            "text",
+            &[
+                ("x", margin_s),
+                ("y", &y_s),
+                ("font-family", "ArxivSerif"),
+                ("font-weight", "bold"),
+                ("font-size", &size_s),
+                ("fill", "#000000"),
+            ],
+            &line,
         );
-        push_xml_text(&mut svg, &footer);
-        svg.push_str("</text>");
+        y += step;
     }
+    y.saturating_sub(step / 3) + 46
+}
 
-    svg.push_str("</svg>");
-    svg
+fn write_authors_block(x: &mut XmlBuilder, authors: &[String], margin_s: &str, mut y: u32) {
+    let author_text = format_authors(authors);
+    if author_text.is_empty() {
+        return;
+    }
+    for line in wrap_text(&author_text, 38.0, CONTENT_W, 6) {
+        if y > COVER_H - 180 {
+            break;
+        }
+        let y_s = y.to_string();
+        x.elem(
+            "text",
+            &[
+                ("x", margin_s),
+                ("y", &y_s),
+                ("font-family", "ArxivSerif"),
+                ("font-size", "38"),
+                ("fill", "#333333"),
+            ],
+            &line,
+        );
+        y += 54;
+    }
+}
+
+fn write_footer_line(x: &mut XmlBuilder, meta: &PaperMeta, margin_s: &str) {
+    let parts: Vec<&str> = [meta.primary_category.as_deref(), meta.published.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !parts.is_empty() {
+        x.elem(
+            "text",
+            &[
+                ("x", margin_s),
+                ("y", "1360"),
+                ("font-family", "ArxivSans"),
+                ("font-size", "36"),
+                ("fill", "#444444"),
+            ],
+            &parts.join(" · "),
+        );
+    }
 }
 
 fn collapse_ws(s: &str) -> String {
@@ -126,7 +178,6 @@ fn format_authors(authors: &[String]) -> String {
     }
 }
 
-/// Conservative character-advance estimator for proportional serif/sans text wrapping.
 fn estimate_text_width(text: &str, font_size: f32) -> f32 {
     let units: f32 = text
         .chars()
@@ -142,21 +193,18 @@ fn estimate_text_width(text: &str, font_size: f32) -> f32 {
 }
 
 fn wrap_text(text: &str, font_size: f32, max_width: f32, max_lines: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines = Vec::new();
     let mut current = String::new();
-
     for word in text.split_whitespace() {
         let candidate = if current.is_empty() {
             word.to_owned()
         } else {
             format!("{current} {word}")
         };
-
         if estimate_text_width(&candidate, font_size) <= max_width || current.is_empty() {
             current = candidate;
         } else {
-            let finished = std::mem::replace(&mut current, word.to_owned());
-            lines.push(finished);
+            lines.push(std::mem::replace(&mut current, word.to_owned()));
             if lines.len() >= max_lines {
                 if let Some(last) = lines.last_mut() {
                     last.push('…');
@@ -165,7 +213,6 @@ fn wrap_text(text: &str, font_size: f32, max_width: f32, max_lines: usize) -> Ve
             }
         }
     }
-
     if !current.is_empty() && lines.len() < max_lines {
         lines.push(current);
     }

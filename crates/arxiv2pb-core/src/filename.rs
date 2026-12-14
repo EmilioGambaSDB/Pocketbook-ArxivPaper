@@ -24,7 +24,6 @@ impl SafeFilename {
             .as_deref()
             .and_then(|d| d.get(..4))
             .filter(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
-
         let raw_stem = match year {
             Some(y) => format!("{first_author} {y} - {}", meta.title),
             None => format!("{first_author} - {}", meta.title),
@@ -48,7 +47,6 @@ impl SafeFilename {
         } else {
             &clean_ext
         };
-
         Self(format!("{stem}.{clean_ext}"))
     }
 
@@ -76,45 +74,22 @@ fn sanitize_stem(raw: &str) -> String {
         }
     }
 
-    // Collapse whitespace, strip leading/trailing dots/spaces/hyphens, collapse ".." runs.
-    let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut no_dotdot = collapsed.replace("..", ".");
-    while no_dotdot.contains("..") {
-        no_dotdot = no_dotdot.replace("..", ".");
+    let mut collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
+    while collapsed.contains("..") {
+        collapsed = collapsed.replace("..", ".");
     }
-    let truncated: String = no_dotdot.chars().take(MAX_STEM_LEN).collect();
+    let truncated: String = collapsed.chars().take(MAX_STEM_LEN).collect();
     truncated
         .trim_matches(|c: char| matches!(c, ' ' | '.' | '-'))
         .to_owned()
 }
 
 fn is_reserved_stem(stem: &str) -> bool {
-    let base = stem.split('.').next().unwrap_or(stem);
-    matches!(
-        base.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
+    let up = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
+    matches!(up.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (up.len() == 4
+            && (up.starts_with("COM") || up.starts_with("LPT"))
+            && matches!(up.as_bytes()[3], b'1'..=b'9'))
 }
 
 const fn transliterate_non_ascii(ch: char) -> &'static str {

@@ -1,0 +1,173 @@
+//! EPUB 3.3 OPF package document (`content.opf`).
+
+use crate::dom::XmlBuilder;
+use crate::model::PaperMeta;
+use crate::passes::ChapterXhtml;
+
+use super::ManifestAsset;
+
+pub(crate) fn build_content_opf(
+    meta: &PaperMeta,
+    include_cover: bool,
+    chapters: &[ChapterXhtml],
+    assets: &[ManifestAsset],
+) -> String {
+    let mut x = XmlBuilder::with_capacity(4096);
+    x.raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    x.open(
+        "package",
+        &[
+            ("xmlns", "http://www.idpf.org/2007/opf"),
+            ("version", "3.0"),
+            ("unique-identifier", "bookid"),
+        ],
+    )
+    .raw("\n");
+    write_opf_metadata(&mut x, meta, include_cover);
+    write_opf_manifest(&mut x, include_cover, chapters, assets);
+    write_opf_spine(&mut x, include_cover, chapters.len());
+    x.close("package").raw("\n");
+    x.into_string()
+}
+
+fn write_opf_metadata(x: &mut XmlBuilder, meta: &PaperMeta, include_cover: bool) {
+    let bookid = format!("arxiv:{}", meta.arxiv_id.as_str());
+    let title = if meta.title.trim().is_empty() {
+        meta.arxiv_id.as_str()
+    } else {
+        meta.title.as_str()
+    };
+    let iso_date = meta.published.as_deref().and_then(valid_iso_date);
+    let modified = iso_date.map_or_else(
+        || "2025-01-01T00:00:00Z".to_owned(),
+        |d| format!("{d}T00:00:00Z"),
+    );
+
+    x.open(
+        "metadata",
+        &[("xmlns:dc", "http://purl.org/dc/elements/1.1/")],
+    )
+    .raw("\n");
+    indented_elem(x, "dc:identifier", &[("id", "bookid")], &bookid);
+    indented_elem(x, "dc:title", &[], title);
+    indented_elem(x, "dc:language", &[], "en");
+    for author in meta
+        .authors
+        .iter()
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+    {
+        indented_elem(x, "dc:creator", &[], author);
+    }
+    if !meta.abstract_text.trim().is_empty() {
+        indented_elem(x, "dc:description", &[], meta.abstract_text.trim());
+    }
+    if let Some(d) = iso_date {
+        indented_elem(x, "dc:date", &[], d);
+    }
+    indented_elem(x, "dc:source", &[], &meta.arxiv_id.abs_url());
+    indented_elem(x, "dc:publisher", &[], "arXiv");
+    if let Some(cat) = meta
+        .primary_category
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        indented_elem(x, "dc:subject", &[], cat);
+    }
+    indented_elem(x, "meta", &[("property", "dcterms:modified")], &modified);
+    indented_empty(
+        x,
+        "meta",
+        &[("name", "generator"), ("content", "arxiv2pb 0.2.0")],
+    );
+    if include_cover {
+        indented_empty(x, "meta", &[("name", "cover"), ("content", "cover-img")]);
+    }
+    x.close("metadata").raw("\n");
+}
+
+fn write_opf_manifest(
+    x: &mut XmlBuilder,
+    include_cover: bool,
+    chapters: &[ChapterXhtml],
+    assets: &[ManifestAsset],
+) {
+    x.open("manifest", &[]).raw("\n");
+    for (id, href, mime, props) in [
+        ("nav", "nav.xhtml", "application/xhtml+xml", Some("nav")),
+        ("ncx", "toc.ncx", "application/x-dtbncx+xml", None),
+        ("style", "style/paper.css", "text/css", None),
+    ] {
+        write_item(x, id, href, mime, props);
+    }
+    if include_cover {
+        write_item(
+            x,
+            "cover-img",
+            "images/cover.png",
+            "image/png",
+            Some("cover-image"),
+        );
+        write_item(x, "cover", "cover.xhtml", "application/xhtml+xml", None);
+    }
+    for (idx, ch) in chapters.iter().enumerate() {
+        let props = match (ch.has_mathml, ch.has_svg) {
+            (true, true) => Some("mathml svg"),
+            (true, false) => Some("mathml"),
+            (false, true) => Some("svg"),
+            (false, false) => None,
+        };
+        write_item(
+            x,
+            &format!("ch{idx}"),
+            &ch.file_name,
+            "application/xhtml+xml",
+            props,
+        );
+    }
+    for asset in assets {
+        write_item(x, &asset.id, &asset.href, asset.media_type, None);
+    }
+    x.close("manifest").raw("\n");
+}
+
+fn write_opf_spine(x: &mut XmlBuilder, include_cover: bool, chapter_count: usize) {
+    x.open("spine", &[("toc", "ncx")]).raw("\n");
+    if include_cover {
+        indented_empty(x, "itemref", &[("idref", "cover")]);
+    }
+    indented_empty(x, "itemref", &[("idref", "nav")]);
+    for idx in 0..chapter_count {
+        indented_empty(x, "itemref", &[("idref", &format!("ch{idx}"))]);
+    }
+    x.close("spine").raw("\n");
+}
+
+fn write_item(x: &mut XmlBuilder, id: &str, href: &str, media_type: &str, props: Option<&str>) {
+    let mut attrs = vec![("id", id), ("href", href), ("media-type", media_type)];
+    if let Some(p) = props {
+        attrs.push(("properties", p));
+    }
+    indented_empty(x, "item", &attrs);
+}
+
+fn indented_elem(x: &mut XmlBuilder, tag: &str, attrs: &[(&str, &str)], text: &str) {
+    x.raw("  ").elem(tag, attrs, text).raw("\n");
+}
+
+fn indented_empty(x: &mut XmlBuilder, tag: &str, attrs: &[(&str, &str)]) {
+    x.raw("  ").empty(tag, attrs).raw("\n");
+}
+
+fn valid_iso_date(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    (b.len() >= 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit))
+    .then(|| &s[..10])
+}

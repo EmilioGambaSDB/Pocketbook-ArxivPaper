@@ -1,4 +1,4 @@
-//! Strict XML 1.0 / XHTML 5 serializer for [`Dom`] subtrees.
+//! Strict XML 1.0 / XHTML 5 serializer for [`Dom`] subtrees and compact [`XmlBuilder`].
 
 use super::{Dom, Element, NodeId, NodeKind, Ns};
 
@@ -82,6 +82,70 @@ fn write_attrs(el: &Element, out: &mut String) {
             out.push_str(" xmlns=\"http://www.w3.org/1998/Math/MathML\"");
         } else if el.tag == "svg" {
             out.push_str(" xmlns=\"http://www.w3.org/2000/svg\"");
+        }
+    }
+}
+
+/// Panic-free, strict XML 1.0 builder that escapes `&`, `<`, `>`, `"` and strips illegal XML chars.
+pub struct XmlBuilder {
+    buf: String,
+}
+
+impl XmlBuilder {
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            buf: String::with_capacity(cap),
+        }
+    }
+
+    pub fn raw(&mut self, s: &str) -> &mut Self {
+        self.buf.push_str(s);
+        self
+    }
+
+    pub fn open(&mut self, tag: &str, attrs: &[(&str, &str)]) -> &mut Self {
+        self.write_start(tag, attrs);
+        self.buf.push('>');
+        self
+    }
+
+    pub fn empty(&mut self, tag: &str, attrs: &[(&str, &str)]) -> &mut Self {
+        self.write_start(tag, attrs);
+        self.buf.push_str("/>");
+        self
+    }
+
+    pub fn text(&mut self, text: &str) -> &mut Self {
+        push_xml_text(&mut self.buf, text);
+        self
+    }
+
+    pub fn close(&mut self, tag: &str) -> &mut Self {
+        self.buf.push_str("</");
+        self.buf.push_str(tag);
+        self.buf.push('>');
+        self
+    }
+
+    pub fn elem(&mut self, tag: &str, attrs: &[(&str, &str)], text: &str) -> &mut Self {
+        self.open(tag, attrs).text(text).close(tag)
+    }
+
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.buf
+    }
+
+    fn write_start(&mut self, tag: &str, attrs: &[(&str, &str)]) {
+        self.buf.push('<');
+        self.buf.push_str(tag);
+        for &(k, v) in attrs {
+            self.buf.push(' ');
+            self.buf.push_str(k);
+            self.buf.push_str("=\"");
+            push_xml_attr(&mut self.buf, v);
+            self.buf.push('"');
         }
     }
 }

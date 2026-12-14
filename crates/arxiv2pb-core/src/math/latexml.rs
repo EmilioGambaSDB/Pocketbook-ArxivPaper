@@ -4,6 +4,8 @@ use std::fmt::Write as _;
 
 use roxmltree::{Document, Node};
 
+use crate::dom::{push_xml_attr, push_xml_text};
+
 /// Normalizes a LaTeXML `<math>` XML fragment into clean Presentation MathML:
 /// - strips `<annotation>` and `<annotation-xml>` children,
 /// - unwraps `<semantics>` to its first non-annotation element child,
@@ -52,55 +54,38 @@ fn write_node(node: Node<'_, '_>, out: &mut String, is_root: bool) {
         out.push(' ');
         out.push_str(name);
         out.push_str("=\"");
-        push_xml_escaped(attr.value(), out);
+        push_xml_attr(out, attr.value());
         out.push('"');
     }
 
     let has_child_elem = node.children().any(|c| c.is_element());
-    let text_content = if has_child_elem {
-        None
-    } else {
-        node.text().filter(|t| !t.is_empty())
-    };
-
-    if !has_child_elem && text_content.is_none() {
+    let text = (!has_child_elem)
+        .then(|| node.text().filter(|t| !t.is_empty()))
+        .flatten();
+    if !has_child_elem && text.is_none() {
         out.push_str("/>");
         return;
     }
 
     out.push('>');
-    if let Some(txt) = text_content {
-        push_xml_escaped(txt, out);
+    if let Some(txt) = text {
+        push_xml_text(out, txt);
     } else {
         for child in node.children() {
             if child.is_element() {
                 write_node(child, out, false);
-            } else if child.is_text() {
-                if let Some(t) = child.text() {
-                    if !t.trim().is_empty() {
-                        push_xml_escaped(t, out);
-                    }
-                }
+            } else if let Some(t) = child
+                .text()
+                .filter(|t| child.is_text() && !t.trim().is_empty())
+            {
+                push_xml_text(out, t);
             }
         }
     }
     let _ = write!(out, "</{tag}>");
 }
 
-fn push_xml_escaped(text: &str, out: &mut String) {
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            _ => out.push(ch),
-        }
-    }
-}
-
-/// Cleans LaTeXML-specific `\mathrm` / wrapper quirks in `alttext` LaTeX fallback strings.
+/// Cleans LaTeXML-specific `\displaystyle` / `\textstyle` quirks in `alttext` LaTeX fallback strings.
 #[must_use]
 pub fn normalize_latexml_tex(raw_tex: &str) -> String {
     raw_tex
