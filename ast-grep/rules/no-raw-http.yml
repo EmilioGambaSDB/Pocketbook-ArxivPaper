@@ -1,9 +1,10 @@
 id: no-direct-ureq-outside-policy
 language: rust
 severity: error
-message: "Direct ureq calls are forbidden outside crates/arxiv2pb-net/src/policy.rs (SSRF boundary)."
+message: "Direct ureq calls are forbidden outside crates/arxiv2pb-net/src/policy/ (SSRF boundary)."
 ignores:
-  - "crates/arxiv2pb-net/src/policy.rs"
+  - "crates/arxiv2pb-net/src/policy/mod.rs"
+  - "crates/arxiv2pb-net/src/policy/loopback.rs"
   - "**/tests/**"
 rule:
   any:
