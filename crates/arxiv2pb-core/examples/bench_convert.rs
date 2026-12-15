@@ -125,14 +125,11 @@ fn parse_meta(v: &Value) -> Result<(PaperMeta, HtmlSource, String), String> {
     ))
 }
 
-fn run() -> Result<(), String> {
+fn parse_cli_args() -> Result<(PathBuf, PathBuf, String, MathFormat), String> {
     let mut args = env::args().skip(1);
-    let paper_dir = PathBuf::from(args.next().ok_or_else(|| {
-        "usage: bench_convert <paper_dir> <out_epub> [png|svg|mathml]".to_owned()
-    })?);
-    let out_epub = PathBuf::from(args.next().ok_or_else(|| {
-        "usage: bench_convert <paper_dir> <out_epub> [png|svg|mathml]".to_owned()
-    })?);
+    let usage = "usage: bench_convert <paper_dir> <out_epub> [png|svg|mathml]";
+    let paper_dir = PathBuf::from(args.next().ok_or_else(|| usage.to_owned())?);
+    let out_epub = PathBuf::from(args.next().ok_or_else(|| usage.to_owned())?);
     let mode = args.next().unwrap_or_else(|| "png".to_owned());
     let math_format = match mode.as_str() {
         "png" => MathFormat::Png4Bit,
@@ -140,6 +137,11 @@ fn run() -> Result<(), String> {
         "mathml" => MathFormat::MathMl,
         other => return Err(format!("unknown mode {other:?}")),
     };
+    Ok((paper_dir, out_epub, mode, math_format))
+}
+
+fn run() -> Result<(), String> {
+    let (paper_dir, out_epub, mode, math_format) = parse_cli_args()?;
 
     let meta_bytes =
         fs::read(paper_dir.join("meta.json")).map_err(|e| format!("read meta.json: {e}"))?;

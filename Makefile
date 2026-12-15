@@ -2,6 +2,8 @@
 
 check:
 	cargo fmt --all -- --check
+	@echo "==> Checking production Rust file length (<= 250 LOC)..."
+	@bad=0; for f in $$(find crates -path '*/src/*.rs' | sort); do n=$$(wc -l < "$$f"); if [ "$$n" -gt 250 ]; then echo "FAIL: $$f has $$n lines (> 250)"; bad=1; fi; done; exit $$bad
 	cargo clippy --workspace --all-targets --all-features -- -D warnings
 	ast-grep scan
 	cargo test --lib --workspace

@@ -20,6 +20,29 @@ fn build_cover_svg(meta: &PaperMeta) -> String {
     let mut x = XmlBuilder::with_capacity(4096);
     let margin_s = MARGIN.to_string();
     let rule_x2 = (COVER_W - MARGIN).to_string();
+    write_header_banner(&mut x, meta.arxiv_id.as_str(), &margin_s);
+
+    let y = write_title_block(&mut x, &meta.title, &margin_s);
+    let y_s = y.to_string();
+    x.empty(
+        "line",
+        &[
+            ("x1", &margin_s),
+            ("y1", &y_s),
+            ("x2", &rule_x2),
+            ("y2", &y_s),
+            ("stroke", "#000000"),
+            ("stroke-width", "4"),
+        ],
+    );
+
+    write_authors_block(&mut x, &meta.authors, &margin_s, y + 80);
+    write_footer_line(&mut x, meta, &margin_s);
+    x.close("svg");
+    x.into_string()
+}
+
+fn write_header_banner(x: &mut XmlBuilder, arxiv_id: &str, margin_s: &str) {
     x.open(
         "svg",
         &[
@@ -52,35 +75,15 @@ fn build_cover_svg(meta: &PaperMeta) -> String {
     x.elem(
         "text",
         &[
-            ("x", &margin_s),
+            ("x", margin_s),
             ("y", "96"),
             ("font-family", "ArxivSans"),
             ("font-weight", "bold"),
             ("font-size", "48"),
             ("fill", "#ffffff"),
         ],
-        &format!("arXiv:{}", meta.arxiv_id.as_str()),
+        &format!("arXiv:{arxiv_id}"),
     );
-
-    let mut y = write_title_block(&mut x, &meta.title, &margin_s);
-    let y_s = y.to_string();
-    x.empty(
-        "line",
-        &[
-            ("x1", &margin_s),
-            ("y1", &y_s),
-            ("x2", &rule_x2),
-            ("y2", &y_s),
-            ("stroke", "#000000"),
-            ("stroke-width", "4"),
-        ],
-    );
-
-    y += 80;
-    write_authors_block(&mut x, &meta.authors, &margin_s, y);
-    write_footer_line(&mut x, meta, &margin_s);
-    x.close("svg");
-    x.into_string()
 }
 
 fn write_title_block(x: &mut XmlBuilder, raw_title: &str, margin_s: &str) -> u32 {

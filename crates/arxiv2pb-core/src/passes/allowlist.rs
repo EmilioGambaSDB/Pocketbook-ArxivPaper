@@ -15,7 +15,7 @@ pub const DROP_SUBTREE_TAGS: &str = "script style noscript iframe frame frameset
 
 pub const ALLOWED_HTML_TAGS: &str = "article section aside div p h1 h2 h3 h4 h5 h6 blockquote pre code hr br wbr ul ol li dl dt dd figure figcaption table caption colgroup col thead tbody tfoot tr th td a span em strong b i u s small sub sup cite q abbr dfn kbd samp var mark time bdi bdo del ins img math svg";
 
-pub const ALLOWED_MATHML_TAGS: &str = "math semantics annotation mrow mi mn mo mtext mspace ms mfrac msqrt mroot mstyle merror mpadded mphantom mfenced menclose msub msup mmsubsup munder mover munderover mmultiscripts mprescripts none mtable mtr mlabeledtr mtd maligngroup malignmark mglyph maction";
+pub const ALLOWED_MATHML_TAGS: &str = "math semantics annotation mrow mi mn mo mtext mspace ms mfrac msqrt mroot mstyle merror mpadded mphantom mfenced menclose msub msup msubsup munder mover munderover mmultiscripts mprescripts none mtable mtr mlabeledtr mtd maligngroup malignmark mglyph maction";
 
 pub const ALLOWED_SVG_TAGS: &str = "svg g path line rect circle ellipse polygon polyline text tspan defs clipPath linearGradient radialGradient stop marker title desc";
 
@@ -54,33 +54,42 @@ pub fn parse_positive_int(val: &str) -> Option<String> {
 #[must_use]
 pub fn filter_html_attr(name: &str, raw_val: &str, tag: &str) -> Option<(String, String)> {
     let val = raw_val.trim();
-    let out = match name {
-        "id" => clean_id_attr(val)?,
+    let out = filter_global_attr(name, val).or_else(|| filter_tag_attr(tag, name, val))?;
+    Some((name.to_owned(), out))
+}
+
+fn filter_global_attr(name: &str, val: &str) -> Option<String> {
+    match name {
+        "id" => clean_id_attr(val),
         "class" => {
             let joined = val.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-            (!joined.is_empty()).then_some(joined)?
+            (!joined.is_empty()).then_some(joined)
         }
-        "title" | "lang" | "epub:type" if !val.is_empty() => val.to_owned(),
-        "dir" if matches!(val, "ltr" | "rtl" | "auto") => val.to_owned(),
-        "alt" if tag == "img" => val.to_owned(),
-        "width" if tag == "img" => parse_positive_int(val)?,
-        "colspan" | "rowspan" if matches!(tag, "td" | "th") => parse_positive_int(val)?,
-        "scope" if tag == "th" && matches!(val, "row" | "col" | "rowgroup" | "colgroup") => {
-            val.to_owned()
+        "title" | "lang" | "epub:type" if !val.is_empty() => Some(val.to_owned()),
+        "dir" if matches!(val, "ltr" | "rtl" | "auto") => Some(val.to_owned()),
+        _ => None,
+    }
+}
+
+fn filter_tag_attr(tag: &str, name: &str, val: &str) -> Option<String> {
+    match (tag, name) {
+        ("img", "alt") => Some(val.to_owned()),
+        ("img", "width") | ("td" | "th", "colspan" | "rowspan") | ("col" | "colgroup", "span") => {
+            parse_positive_int(val)
         }
-        "span" if matches!(tag, "col" | "colgroup") => parse_positive_int(val)?,
-        "start" if tag == "ol" && val.parse::<i32>().is_ok() => val.to_owned(),
-        "type" if tag == "ol" && matches!(val, "1" | "a" | "A" | "i" | "I") => val.to_owned(),
-        "reversed" if tag == "ol" => "reversed".to_owned(),
-        "value" if tag == "li" && val.parse::<i32>().is_ok() => val.to_owned(),
-        "cite" if matches!(tag, "blockquote" | "q") => {
+        ("th", "scope") if matches!(val, "row" | "col" | "rowgroup" | "colgroup") => {
+            Some(val.to_owned())
+        }
+        ("ol", "start") | ("li", "value") if val.parse::<i32>().is_ok() => Some(val.to_owned()),
+        ("ol", "type") if matches!(val, "1" | "a" | "A" | "i" | "I") => Some(val.to_owned()),
+        ("ol", "reversed") => Some("reversed".to_owned()),
+        ("blockquote" | "q", "cite") => {
             let u = Url::parse(val).ok()?;
-            matches!(u.scheme(), "http" | "https").then(|| u.into())?
+            matches!(u.scheme(), "http" | "https").then(|| u.into())
         }
-        "datetime" if tag == "time" && !val.is_empty() => val.to_owned(),
-        _ => return None,
-    };
-    Some((name.to_owned(), out))
+        ("time", "datetime") if !val.is_empty() => Some(val.to_owned()),
+        _ => None,
+    }
 }
 
 /// Extracts a URI scheme ignoring embedded ASCII control/whitespace obfuscation.

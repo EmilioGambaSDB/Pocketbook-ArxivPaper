@@ -1,12 +1,34 @@
 //! EPUB 3.3 OPF package document (`content.opf`).
 
+use std::io::{Seek, Write};
+
 use crate::dom::XmlBuilder;
-use crate::model::PaperMeta;
+use crate::model::{ConvertError, PaperMeta};
 use crate::passes::ChapterXhtml;
 
-use super::ManifestAsset;
+use super::nav::{build_nav_xhtml, build_toc_ncx};
+use super::{EpubArchive, ManifestAsset};
 
-pub(crate) fn build_content_opf(
+pub(crate) fn write_chapters_and_package<W: Write + Seek>(
+    archive: &mut EpubArchive<W>,
+    meta: &PaperMeta,
+    include_cover: bool,
+    chapters: &[ChapterXhtml],
+) -> Result<(), ConvertError> {
+    for ch in chapters {
+        archive.write_entry(&format!("EPUB/{}", ch.file_name), ch.xhtml.as_bytes(), true)?;
+    }
+    archive.write_entry("EPUB/nav.xhtml", build_nav_xhtml(chapters).as_bytes(), true)?;
+    archive.write_entry(
+        "EPUB/toc.ncx",
+        build_toc_ncx(meta, chapters).as_bytes(),
+        true,
+    )?;
+    let opf = build_content_opf(meta, include_cover, chapters, &archive.assets);
+    archive.write_entry("EPUB/content.opf", opf.as_bytes(), true)
+}
+
+fn build_content_opf(
     meta: &PaperMeta,
     include_cover: bool,
     chapters: &[ChapterXhtml],

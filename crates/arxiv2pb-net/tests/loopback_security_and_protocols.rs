@@ -169,103 +169,88 @@ mod loopback_integration {
         (port, handle)
     }
 
+    fn handle_redirect_security_req(
+        req: &RawHttpReq,
+        stream: &mut TcpStream,
+        retry_hits: &AtomicUsize,
+    ) {
+        match req.target.as_str() {
+            "/ssrf-redirect" => write_http_response(
+                stream,
+                "302 Found",
+                &[("Location", "http://169.254.169.254/latest/meta-data/")],
+                b"",
+            ),
+            path if path.starts_with("/hop") => {
+                let n: usize = path["/hop".len()..].parse().unwrap_or(0);
+                write_http_response(
+                    stream,
+                    "302 Found",
+                    &[("Location", &format!("/hop{}", n + 1))],
+                    b"",
+                );
+            }
+            "/oversize" => write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "text/plain")],
+                &vec![b'A'; 4096],
+            ),
+            "/flaky429" if retry_hits.fetch_add(1, Ordering::SeqCst) == 0 => write_http_response(
+                stream,
+                "429 Too Many Requests",
+                &[("Retry-After", "0")],
+                b"slow down",
+            ),
+            "/flaky429" => {
+                write_http_response(stream, "200 OK", &[("Content-Type", "text/plain")], b"ok!");
+            }
+            _ => write_http_response(stream, "404 Not Found", &[], b"not found"),
+        }
+    }
+
     #[test]
     fn loopback_redirect_ssrf_too_many_redirects_byte_cap_and_429_retry() {
         let retry_hits = Arc::new(AtomicUsize::new(0));
         let retry_hits_srv = Arc::clone(&retry_hits);
 
-        // Total expected requests: 1 (ssrf redir) + 6 (hop0..5 -> hop6 exceeds 5) + 1 (oversize) + 2 (429 then 200) = 10
-        let (port, handle) = spawn_http_server(10, move |req, stream| match req.target.as_str() {
-            "/ssrf-redirect" => {
-                write_http_response(
-                    stream,
-                    "302 Found",
-                    &[("Location", "http://169.254.169.254/latest/meta-data/")],
-                    b"",
-                );
-            }
-            path if path.starts_with("/hop") => {
-                let n: usize = path["/hop".len()..].parse().unwrap_or(0);
-                let next = format!("/hop{}", n + 1);
-                write_http_response(stream, "302 Found", &[("Location", &next)], b"");
-            }
-            "/oversize" => {
-                let payload = vec![b'A'; 4096];
-                write_http_response(
-                    stream,
-                    "200 OK",
-                    &[("Content-Type", "text/plain")],
-                    &payload,
-                );
-            }
-            "/flaky429" => {
-                let prev = retry_hits_srv.fetch_add(1, Ordering::SeqCst);
-                if prev == 0 {
-                    write_http_response(
-                        stream,
-                        "429 Too Many Requests",
-                        &[("Retry-After", "0")],
-                        b"slow down",
-                    );
-                } else {
-                    write_http_response(
-                        stream,
-                        "200 OK",
-                        &[("Content-Type", "text/plain")],
-                        b"ok!",
-                    );
-                }
-            }
-            _ => write_http_response(stream, "404 Not Found", &[], b"not found"),
+        // 1 (ssrf redir) + 6 (hop0..5 -> hop6 exceeds 5) + 1 (oversize) + 2 (429 then 200) = 10
+        let (port, handle) = spawn_http_server(10, move |req, stream| {
+            handle_redirect_security_req(req, stream, &retry_hits_srv);
         });
 
         let client = SafeHttpClient::new_loopback_for_test(port);
+        let url = |path: &str| {
+            client
+                .parse_url(&format!("http://127.0.0.1:{port}{path}"))
+                .unwrap()
+        };
 
-        // 1. Redirect to cloud metadata IP MUST be blocked at hop 1 before connecting.
-        let ssrf_url = client
-            .parse_url(&format!("http://127.0.0.1:{port}/ssrf-redirect"))
-            .unwrap();
-        let err = client.get_bounded(&ssrf_url, &[], 1024).unwrap_err();
-        assert!(
-            matches!(err, NetError::Policy(_)),
-            "expected Policy error on SSRF redirect, got {err:?}"
-        );
+        let err = client
+            .get_bounded(&url("/ssrf-redirect"), &[], 1024)
+            .unwrap_err();
+        assert!(matches!(err, NetError::Policy(_)), "got {err:?}");
 
-        // 2. Redirect chain > 5 hops MUST fail with TooManyRedirects.
-        let hop_url = client
-            .parse_url(&format!("http://127.0.0.1:{port}/hop0"))
-            .unwrap();
-        let err = client.get_bounded(&hop_url, &[], 1024).unwrap_err();
-        assert!(
-            matches!(err, NetError::TooManyRedirects),
-            "expected TooManyRedirects, got {err:?}"
-        );
+        let err = client.get_bounded(&url("/hop0"), &[], 1024).unwrap_err();
+        assert!(matches!(err, NetError::TooManyRedirects), "got {err:?}");
 
-        // 3. Body exceeding max_bytes MUST fail with ResponseTooLarge.
-        let big_url = client
-            .parse_url(&format!("http://127.0.0.1:{port}/oversize"))
-            .unwrap();
-        let err = client.get_bounded(&big_url, &[], 1024).unwrap_err();
+        let err = client
+            .get_bounded(&url("/oversize"), &[], 1024)
+            .unwrap_err();
         assert!(
             matches!(err, NetError::ResponseTooLarge { limit: 1024 }),
-            "expected ResponseTooLarge, got {err:?}"
+            "got {err:?}"
         );
 
-        // 4. 429 once then 200 MUST succeed on retry.
-        let flaky_url = client
-            .parse_url(&format!("http://127.0.0.1:{port}/flaky429"))
-            .unwrap();
-        let resp = client.get_bounded(&flaky_url, &[], 1024).unwrap();
+        let resp = client.get_bounded(&url("/flaky429"), &[], 1024).unwrap();
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, b"ok!");
         assert_eq!(retry_hits.load(Ordering::SeqCst), 2);
-
         handle.join().unwrap();
     }
 
-    #[test]
-    fn loopback_arxiv_atom_ar5iv_version_strip_pdf_fallback_and_figure_pool() {
-        let atom_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+    fn handle_arxiv_loopback_req(req: &RawHttpReq, stream: &mut TcpStream) {
+        const ATOM_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
   <entry>
     <title>  Test Paper Title  </title>
@@ -275,49 +260,46 @@ mod loopback_integration {
     <arxiv:primary_category term="cs.CL"/>
   </entry>
 </feed>"#;
-        let fake_html = format!(
-            "<!DOCTYPE html><html><body><article class=\"ltx_document\">{}</article></body></html>",
-            "word ".repeat(400)
-        );
+        if req.target.starts_with("/api/query") {
+            write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "application/atom+xml")],
+                ATOM_XML.as_bytes(),
+            );
+        } else if req.target == "/ar5iv/html/2401.12345" {
+            let fake_html = format!(
+                "<!DOCTYPE html><html><body><article class=\"ltx_document\">{}</article></body></html>",
+                "word ".repeat(400)
+            );
+            write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "text/html; charset=utf-8")],
+                fake_html.as_bytes(),
+            );
+        } else if req.target == "/pdf/2402.00001" {
+            write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "application/pdf")],
+                b"%PDF-1.7\nbody",
+            );
+        } else if req.target == "/fig/a.png" {
+            write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "image/png")],
+                b"PNGDATA",
+            );
+        } else {
+            write_http_response(stream, "404 Not Found", &[], b"nope");
+        }
+    }
 
-        // Expect:
-        // Run 1 (ar5iv strip-version): /api/query + /html/2401.12345v2 (404) + /ar5iv/html/2401.12345 (200)
-        // Run 2 (pdf fallback):        /api/query + /html/2402.00001 (404) + /ar5iv/html/2402.00001 (404) + /pdf/2402.00001 (200)
-        // Run 3 (figure fetcher):      /fig/a.png (200)
-        let (port, handle) = spawn_http_server(8, move |req, stream| {
-            if req.target.starts_with("/api/query") {
-                write_http_response(
-                    stream,
-                    "200 OK",
-                    &[("Content-Type", "application/atom+xml")],
-                    atom_xml.as_bytes(),
-                );
-            } else if req.target == "/ar5iv/html/2401.12345" {
-                write_http_response(
-                    stream,
-                    "200 OK",
-                    &[("Content-Type", "text/html; charset=utf-8")],
-                    fake_html.as_bytes(),
-                );
-            } else if req.target == "/pdf/2402.00001" {
-                write_http_response(
-                    stream,
-                    "200 OK",
-                    &[("Content-Type", "application/pdf")],
-                    b"%PDF-1.7\nbody",
-                );
-            } else if req.target == "/fig/a.png" {
-                write_http_response(
-                    stream,
-                    "200 OK",
-                    &[("Content-Type", "image/png")],
-                    b"PNGDATA",
-                );
-            } else {
-                write_http_response(stream, "404 Not Found", &[], b"nope");
-            }
-        });
-
+    #[test]
+    fn loopback_arxiv_atom_ar5iv_version_strip_pdf_fallback_and_figure_pool() {
+        let (port, handle) = spawn_http_server(8, handle_arxiv_loopback_req);
         let client = SafeHttpClient::new_loopback_for_test(port);
         let endpoints = ArxivEndpoints::loopback_for_test(&format!("http://127.0.0.1:{port}"));
 
@@ -357,7 +339,6 @@ mod loopback_integration {
             results[1].as_ref().unwrap(),
             Err(FigureFetchError::BlockedHost(_))
         ));
-
         handle.join().unwrap();
     }
 
@@ -380,62 +361,59 @@ mod loopback_integration {
             "unencoded path traversal in Zotero request: {}",
             req.target
         );
+        if req.method == "PATCH" {
+            handle_zotero_patch(req, stream, ok_cnt, fail_cnt);
+        } else {
+            handle_zotero_get(req, stream);
+        }
+    }
 
-        if req.method == "GET" && req.target.contains("format=keys") {
+    fn handle_zotero_get(req: &RawHttpReq, stream: &mut TcpStream) {
+        const PAGE1: &str = r#"[
+          {"key":"ITEM1","version":1,"data":{"title":"Mamba","extra":"arXiv:2312.00752","tags":[{"tag":"to-pocketbook"}]}},
+          {"key":"ITEM2","version":1,"data":{"title":"Already Done","url":"https://arxiv.org/abs/1706.03762","tags":[{"tag":"to-pocketbook"},{"tag":"sent-to-pocketbook"}]}}
+        ]"#;
+        const PAGE2: &str = r#"[{"key":"ITEM3","version":5,"data":{"title":"Non-arXiv Book","url":"https://example.org/book","tags":[{"tag":"to-pocketbook"}]}}]"#;
+        const ITEM1: &str = r#"{"key":"ITEM1","version":2,"data":{"title":"Mamba","tags":[{"tag":"to-pocketbook"}]}}"#;
+        const ITEM3: &str = r#"{"key":"ITEM3","version":6,"data":{"title":"Non-arXiv Book","tags":[{"tag":"to-pocketbook"}]}}"#;
+
+        let json_hdrs = &[("Content-Type", "application/json")];
+        let paged_hdrs = &[("Content-Type", "application/json"), ("Total-Results", "3")];
+        if req.target.contains("format=keys") {
             write_http_response(stream, "200 OK", &[("Total-Results", "3")], b"K1\n");
-        } else if req.method == "GET" && req.target.contains("start=0") {
-            let page1 = r#"[
-              {"key":"ITEM1","version":1,"data":{"title":"Mamba","extra":"arXiv:2312.00752","tags":[{"tag":"to-pocketbook"}]}},
-              {"key":"ITEM2","version":1,"data":{"title":"Already Done","url":"https://arxiv.org/abs/1706.03762","tags":[{"tag":"to-pocketbook"},{"tag":"sent-to-pocketbook"}]}}
-            ]"#;
-            write_http_response(
-                stream,
-                "200 OK",
-                &[("Content-Type", "application/json"), ("Total-Results", "3")],
-                page1.as_bytes(),
-            );
-        } else if req.method == "GET" && req.target.contains("start=2") {
-            let page2 = r#"[
-              {"key":"ITEM3","version":5,"data":{"title":"Non-arXiv Book","url":"https://example.org/book","tags":[{"tag":"to-pocketbook"}]}}
-            ]"#;
-            write_http_response(
-                stream,
-                "200 OK",
-                &[("Content-Type", "application/json"), ("Total-Results", "3")],
-                page2.as_bytes(),
-            );
-        } else if req.method == "PATCH" && req.target.ends_with("/items/ITEM1") {
-            let body_str = String::from_utf8_lossy(&req.body);
+        } else if req.target.contains("start=0") {
+            write_http_response(stream, "200 OK", paged_hdrs, PAGE1.as_bytes());
+        } else if req.target.contains("start=2") {
+            write_http_response(stream, "200 OK", paged_hdrs, PAGE2.as_bytes());
+        } else if req.target.ends_with("/items/ITEM1") {
+            write_http_response(stream, "200 OK", json_hdrs, ITEM1.as_bytes());
+        } else if req.target.ends_with("/items/ITEM3") {
+            write_http_response(stream, "200 OK", json_hdrs, ITEM3.as_bytes());
+        } else {
+            write_http_response(stream, "404 Not Found", &[], b"not found");
+        }
+    }
+
+    fn handle_zotero_patch(
+        req: &RawHttpReq,
+        stream: &mut TcpStream,
+        ok_cnt: &AtomicUsize,
+        fail_cnt: &AtomicUsize,
+    ) {
+        if req.target.ends_with("/items/ITEM1") {
+            let body = String::from_utf8_lossy(&req.body);
             assert!(
-                body_str.contains("\"sent-to-pocketbook\"")
-                    && !body_str.contains("\"to-pocketbook\""),
-                "unexpected Zotero PATCH body: {body_str}"
+                body.contains("\"sent-to-pocketbook\"") && !body.contains("\"to-pocketbook\""),
+                "unexpected Zotero PATCH body: {body}"
             );
-            let n = ok_cnt.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
+            if ok_cnt.fetch_add(1, Ordering::SeqCst) == 0 {
                 write_http_response(stream, "412 Precondition Failed", &[], b"conflict");
             } else {
                 write_http_response(stream, "204 No Content", &[], b"");
             }
-        } else if req.method == "GET" && req.target.ends_with("/items/ITEM1") {
-            let fresh = r#"{"key":"ITEM1","version":2,"data":{"title":"Mamba","tags":[{"tag":"to-pocketbook"}]}}"#;
-            write_http_response(
-                stream,
-                "200 OK",
-                &[("Content-Type", "application/json")],
-                fresh.as_bytes(),
-            );
-        } else if req.method == "PATCH" && req.target.ends_with("/items/ITEM3") {
+        } else if req.target.ends_with("/items/ITEM3") {
             fail_cnt.fetch_add(1, Ordering::SeqCst);
             write_http_response(stream, "412 Precondition Failed", &[], b"always conflict");
-        } else if req.method == "GET" && req.target.ends_with("/items/ITEM3") {
-            let fresh = r#"{"key":"ITEM3","version":6,"data":{"title":"Non-arXiv Book","tags":[{"tag":"to-pocketbook"}]}}"#;
-            write_http_response(
-                stream,
-                "200 OK",
-                &[("Content-Type", "application/json")],
-                fresh.as_bytes(),
-            );
         } else {
             write_http_response(stream, "404 Not Found", &[], b"not found");
         }
@@ -448,11 +426,6 @@ mod loopback_integration {
         let ok_cnt = Arc::clone(&patch_attempts_ok);
         let fail_cnt = Arc::clone(&patch_attempts_fail);
 
-        // Requests:
-        // 1: pending_count (limit=1)
-        // 2-3: pending page 1 (start=0) & page 2 (start=2)
-        // 4-6: mark item_ok (PATCH 412 -> GET v2 -> PATCH 204)
-        // 7-11: mark item_stuck (PATCH 412 -> GET v2 -> PATCH 412 -> GET v3 -> PATCH 412 => ConflictRetriesExceeded!)
         let (port, handle) = spawn_http_server(11, move |req, stream| {
             handle_zotero_request(req, stream, &ok_cnt, &fail_cnt);
         });
@@ -467,9 +440,7 @@ mod loopback_integration {
             collection: Some("col/../evil".to_owned()),
             api_base: format!("http://127.0.0.1:{port}"),
         };
-        // SecretString MUST redact api_key in Debug output.
-        let dbg_str = format!("{cfg:?}");
-        assert!(!dbg_str.contains("super-secret-zotero-key"));
+        assert!(!format!("{cfg:?}").contains("super-secret-zotero-key"));
 
         let client = SafeHttpClient::new_loopback_for_test(port);
         let inbox = ZoteroInbox::new(&client, cfg);
@@ -489,34 +460,30 @@ mod loopback_integration {
         assert_eq!(items[1].key, "ITEM3");
         assert!(items[1].arxiv_id.is_none());
 
-        // Single 412 conflict recovers after 1 retry.
         inbox.mark(&mut items[0], true).unwrap();
         assert_eq!(patch_attempts_ok.load(Ordering::SeqCst), 2);
 
-        // Persistent 412 conflict fails cleanly after 2 retries (3 PATCH attempts total).
         let err = inbox.mark(&mut items[1], false).unwrap_err();
         assert!(
             matches!(err, NetError::ConflictRetriesExceeded { .. }),
-            "expected ConflictRetriesExceeded, got {err:?}"
+            "got {err:?}"
         );
         assert_eq!(patch_attempts_fail.load(Ordering::SeqCst), 3);
-
         handle.join().unwrap();
     }
 
-    #[test]
-    fn loopback_smtp_mime_framing_and_attachment_guards() {
+    fn spawn_loopback_smtp_server() -> (u16, Arc<std::sync::Mutex<String>>, thread::JoinHandle<()>)
+    {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let received = Arc::new(std::sync::Mutex::new(String::new()));
         let recv_srv = Arc::clone(&received);
 
-        let srv = thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = stream.write_all(b"220 localhost ESMTP ready\r\n");
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut in_data = false;
-            let mut log = String::new();
+            let (mut in_data, mut log) = (false, String::new());
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -533,8 +500,6 @@ mod loopback_integration {
                 let upper = line.to_ascii_uppercase();
                 if upper.starts_with("EHLO") || upper.starts_with("HELO") {
                     let _ = stream.write_all(b"250-localhost\r\n250 SIZE 25000000\r\n");
-                } else if upper.starts_with("MAIL FROM") || upper.starts_with("RCPT TO") {
-                    let _ = stream.write_all(b"250 OK\r\n");
                 } else if upper.starts_with("DATA") {
                     in_data = true;
                     let _ = stream.write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n");
@@ -547,7 +512,12 @@ mod loopback_integration {
             }
             *recv_srv.lock().unwrap() = log;
         });
+        (port, received, handle)
+    }
 
+    #[test]
+    fn loopback_smtp_mime_framing_and_attachment_guards() {
+        let (port, received, srv) = spawn_loopback_smtp_server();
         let cfg = SmtpConfig {
             host: "127.0.0.1".to_owned(),
             port,
@@ -560,26 +530,22 @@ mod loopback_integration {
 
         let tmp = std::env::temp_dir().join("arxiv2pb_smtp_test");
         let _ = std::fs::create_dir_all(&tmp);
-
-        // 1. Directory path MUST be rejected.
         assert!(matches!(
             send_files_loopback_plaintext_for_test(std::slice::from_ref(&tmp), &cfg),
             Err(NetError::InvalidAttachment(_))
         ));
 
-        // 2. File > 20 MiB MUST be rejected before opening socket.
         let big_file = tmp.join("too_big.epub");
-        {
-            let f = std::fs::File::create(&big_file).unwrap();
-            f.set_len(20 * 1024 * 1024 + 1).unwrap();
-        }
+        std::fs::File::create(&big_file)
+            .unwrap()
+            .set_len(20 * 1024 * 1024 + 1)
+            .unwrap();
         assert!(matches!(
             send_files_loopback_plaintext_for_test(std::slice::from_ref(&big_file), &cfg),
             Err(NetError::AttachmentTooLarge { .. })
         ));
         let _ = std::fs::remove_file(&big_file);
 
-        // 3. Valid EPUB sends cleanly over real loopback SMTP.
         let epub_file = tmp.join("Vaswani 2017 - Attention.epub");
         std::fs::write(&epub_file, b"PK\x03\x04fake-epub-bytes").unwrap();
         send_files_loopback_plaintext_for_test(std::slice::from_ref(&epub_file), &cfg).unwrap();

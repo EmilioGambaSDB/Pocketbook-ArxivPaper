@@ -72,81 +72,102 @@ fn assert_xhtml_invariants(chapters: &[ChapterXhtml]) {
         });
 
         for node in doc.descendants().filter(roxmltree::Node::is_element) {
-            let tag = node.tag_name().name();
-            let lower = tag.to_ascii_lowercase();
-
-            assert!(
-                !FORBIDDEN_TAGS.contains(&lower.as_str()),
-                "forbidden tag <{tag}> survived in {}",
-                ch.file_name
-            );
-
-            for attr in node.attributes() {
-                let name_lower = attr.name().to_ascii_lowercase();
-                assert!(
-                    !name_lower.starts_with("on"),
-                    "event handler attr {} survived on <{tag}>",
-                    attr.name()
-                );
-                assert!(
-                    name_lower != "style",
-                    "untrusted style attr survived on <{tag}>: {:?}",
-                    attr.value()
-                );
-                if name_lower == "href" || name_lower == "src" {
-                    let v = attr.value().trim().to_ascii_lowercase();
-                    assert!(
-                        !v.starts_with("javascript:")
-                            && !v.starts_with("data:")
-                            && !v.starts_with("vbscript:")
-                            && !v.starts_with("mailto:"),
-                        "forbidden URI scheme survived in {name_lower}={v:?}"
-                    );
-                }
-                if name_lower == "id" {
-                    assert!(!attr.value().is_empty(), "empty id survived");
-                    assert!(
-                        !attr.value().chars().any(char::is_whitespace),
-                        "whitespace id survived: {:?}",
-                        attr.value()
-                    );
-                    assert!(
-                        global_ids.insert(attr.value().to_owned()),
-                        "duplicate id {:?} found in {}",
-                        attr.value(),
-                        ch.file_name
-                    );
-                }
-            }
-
-            if BLOCK_TAGS.contains(&lower.as_str()) {
-                for anc in node.ancestors().skip(1).filter(roxmltree::Node::is_element) {
-                    let anc_lower = anc.tag_name().name().to_ascii_lowercase();
-                    assert!(
-                        !INLINE_ONLY_CONTAINERS.contains(&anc_lower.as_str()),
-                        "block tag <{tag}> nested inside inline/phrasing <{anc_lower}> in {}\n{}",
-                        ch.file_name,
-                        ch.xhtml
-                    );
-                }
-            }
-
-            if lower == "a" {
-                for anc in node.ancestors().skip(1).filter(roxmltree::Node::is_element) {
-                    assert!(
-                        !anc.tag_name().name().eq_ignore_ascii_case("a"),
-                        "nested <a> inside <a> in {}",
-                        ch.file_name
-                    );
-                }
-            }
+            assert_element_invariants(node, ch, &mut global_ids);
         }
     }
 }
 
-#[test]
-fn sanitizes_xss_spoofed_hosts_duplicate_ids_and_block_in_inline() {
-    let html = r##"<!DOCTYPE html>
+fn assert_element_invariants(
+    node: roxmltree::Node<'_, '_>,
+    ch: &ChapterXhtml,
+    global_ids: &mut HashSet<String>,
+) {
+    let tag = node.tag_name().name();
+    let lower = tag.to_ascii_lowercase();
+    assert!(
+        !FORBIDDEN_TAGS.contains(&lower.as_str()),
+        "forbidden tag <{tag}> survived in {}",
+        ch.file_name
+    );
+
+    for attr in node.attributes() {
+        assert_attr_invariants(tag, attr, ch, global_ids);
+    }
+    assert_nesting_invariants(node, tag, &lower, ch);
+}
+
+fn assert_attr_invariants(
+    tag: &str,
+    attr: roxmltree::Attribute<'_, '_>,
+    ch: &ChapterXhtml,
+    global_ids: &mut HashSet<String>,
+) {
+    let name_lower = attr.name().to_ascii_lowercase();
+    assert!(
+        !name_lower.starts_with("on"),
+        "event handler attr {} survived on <{tag}>",
+        attr.name()
+    );
+    assert!(
+        name_lower != "style",
+        "untrusted style attr survived on <{tag}>: {:?}",
+        attr.value()
+    );
+    if name_lower == "href" || name_lower == "src" {
+        let v = attr.value().trim().to_ascii_lowercase();
+        assert!(
+            !v.starts_with("javascript:")
+                && !v.starts_with("data:")
+                && !v.starts_with("vbscript:")
+                && !v.starts_with("mailto:"),
+            "forbidden URI scheme survived in {name_lower}={v:?}"
+        );
+    }
+    if name_lower == "id" {
+        assert!(!attr.value().is_empty(), "empty id survived");
+        assert!(
+            !attr.value().chars().any(char::is_whitespace),
+            "whitespace id survived: {:?}",
+            attr.value()
+        );
+        assert!(
+            global_ids.insert(attr.value().to_owned()),
+            "duplicate id {:?} found in {}",
+            attr.value(),
+            ch.file_name
+        );
+    }
+}
+
+fn assert_nesting_invariants(
+    node: roxmltree::Node<'_, '_>,
+    tag: &str,
+    lower: &str,
+    ch: &ChapterXhtml,
+) {
+    let ancestors = node.ancestors().skip(1).filter(roxmltree::Node::is_element);
+    if BLOCK_TAGS.contains(&lower) {
+        for anc in ancestors {
+            let anc_lower = anc.tag_name().name().to_ascii_lowercase();
+            assert!(
+                !INLINE_ONLY_CONTAINERS.contains(&anc_lower.as_str()),
+                "block tag <{tag}> nested inside inline/phrasing <{anc_lower}> in {}\n{}",
+                ch.file_name,
+                ch.xhtml
+            );
+        }
+    } else if lower == "a" {
+        for anc in ancestors {
+            assert!(
+                !anc.tag_name().name().eq_ignore_ascii_case("a"),
+                "nested <a> inside <a> in {}",
+                ch.file_name
+            );
+        }
+    }
+}
+
+const XSS_AND_SPOOF_FIXTURE: &str = r##"<!DOCTYPE html>
 <html>
 <head>
   <base href="http://169.254.169.254/latest/meta-data/">
@@ -184,8 +205,10 @@ fn sanitizes_xss_spoofed_hosts_duplicate_ids_and_block_in_inline() {
 </body>
 </html>"##;
 
+#[test]
+fn sanitizes_xss_spoofed_hosts_duplicate_ids_and_block_in_inline() {
     let meta = sample_meta();
-    let mut arena = parse_html(html.as_bytes());
+    let mut arena = parse_html(XSS_AND_SPOOF_FIXTURE.as_bytes());
     let (article, effective_base) =
         extract_and_sanitize(&mut arena, "https://arxiv.org/html/1706.03762v7", &meta).unwrap();
 

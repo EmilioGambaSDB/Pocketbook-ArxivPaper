@@ -131,6 +131,14 @@ fn verify_epub_zip_invariants(epub_bytes: &[u8], label: &str) {
     }
 }
 
+struct CorpusPaperRef<'a> {
+    id: &'a str,
+    meta: &'a PaperMeta,
+    base_url: &'a str,
+    html_bytes: &'a [u8],
+    fetcher: &'a CorpusFetcher,
+}
+
 #[test]
 fn real_cc_by_corpus_converts_and_passes_epubcheck_in_all_three_math_modes() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -144,63 +152,85 @@ fn real_cc_by_corpus_converts_and_passes_epubcheck_in_all_three_math_modes() {
     let out_dir = repo_root.join(".cache/e2e-epubs");
     fs::create_dir_all(&out_dir).unwrap();
 
-    let papers = ["2312.00752", "2612.15457", "2612.15470"];
     let modes = [
         ("png", MathFormat::Png4Bit),
         ("svg", MathFormat::Svg),
         ("mathml", MathFormat::MathMl),
     ];
-
-    let mut generated_paths: Vec<PathBuf> = Vec::new();
-
-    for paper_id in papers {
+    let mut generated_paths = Vec::new();
+    for paper_id in ["2312.00752", "2612.15457", "2612.15470"] {
         let (meta, base_url, html_bytes, fetcher) = load_corpus_paper(paper_id);
-
+        let paper = CorpusPaperRef {
+            id: paper_id,
+            meta: &meta,
+            base_url: &base_url,
+            html_bytes: &html_bytes,
+            fetcher: &fetcher,
+        };
         for (mode_label, math_format) in modes {
-            let opts =
-                ConvertOptions::new(math_format, FigureColor::Grayscale, true, 28.0, 1400).unwrap();
-
-            let mut buf = Cursor::new(Vec::new());
-            let stats = convert_html_to_epub(
-                &meta,
-                HtmlSource::ArxivHtml,
-                &base_url,
-                &html_bytes,
-                &fetcher,
-                &opts,
-                &mut buf,
-            )
-            .expect("corpus conversion should succeed");
-
-            let epub_bytes = buf.into_inner();
-            assert_eq!(stats.epub_bytes as usize, epub_bytes.len());
-            assert!(
-                stats.chapters >= 3,
-                "{paper_id}/{mode_label}: expected >= 3 chapters"
-            );
-            assert!(
-                stats.math_rendered > 0,
-                "{paper_id}/{mode_label}: expected rendered math"
-            );
-            let total_math = stats.math_rendered + stats.math_failed;
-            let clean_pct = (stats.math_rendered as f64) * 100.0 / (total_math as f64);
-            assert!(
-                clean_pct >= 95.0,
-                "{paper_id}/{mode_label}: math clean rate {clean_pct:.1}% < 95%"
-            );
-            assert!(
-                stats.figures_embedded > 0,
-                "{paper_id}/{mode_label}: expected embedded figures"
-            );
-
-            verify_epub_zip_invariants(&epub_bytes, &format!("{paper_id}/{mode_label}"));
-
-            let out_path = out_dir.join(format!("{paper_id}_{mode_label}.epub"));
-            fs::write(&out_path, &epub_bytes).unwrap();
-            generated_paths.push(out_path);
+            generated_paths.push(convert_and_verify_mode(
+                &paper,
+                mode_label,
+                math_format,
+                &out_dir,
+            ));
         }
     }
 
+    run_epubcheck_batches(&epubcheck_script, &generated_paths);
+}
+
+fn convert_and_verify_mode(
+    paper: &CorpusPaperRef<'_>,
+    mode_label: &str,
+    math_format: MathFormat,
+    out_dir: &Path,
+) -> PathBuf {
+    let opts = ConvertOptions::new(math_format, FigureColor::Grayscale, true, 28.0, 1400).unwrap();
+    let mut buf = Cursor::new(Vec::new());
+    let stats = convert_html_to_epub(
+        paper.meta,
+        HtmlSource::ArxivHtml,
+        paper.base_url,
+        paper.html_bytes,
+        paper.fetcher,
+        &opts,
+        &mut buf,
+    )
+    .expect("corpus conversion should succeed");
+
+    let epub_bytes = buf.into_inner();
+    assert_eq!(stats.epub_bytes as usize, epub_bytes.len());
+    assert!(
+        stats.chapters >= 3,
+        "{}/{mode_label}: expected >= 3 chapters",
+        paper.id
+    );
+    assert!(
+        stats.math_rendered > 0,
+        "{}/{mode_label}: expected rendered math",
+        paper.id
+    );
+    let total_math = stats.math_rendered + stats.math_failed;
+    let clean_pct = (stats.math_rendered as f64) * 100.0 / (total_math as f64);
+    assert!(
+        clean_pct >= 95.0,
+        "{}/{mode_label}: math clean rate {clean_pct:.1}% < 95%",
+        paper.id
+    );
+    assert!(
+        stats.figures_embedded > 0,
+        "{}/{mode_label}: expected embedded figures",
+        paper.id
+    );
+    verify_epub_zip_invariants(&epub_bytes, &format!("{}/{mode_label}", paper.id));
+
+    let out_path = out_dir.join(format!("{}_{mode_label}.epub", paper.id));
+    fs::write(&out_path, &epub_bytes).unwrap();
+    out_path
+}
+
+fn run_epubcheck_batches(epubcheck_script: &Path, generated_paths: &[PathBuf]) {
     // Validate ALL 9 real EPUBs with W3C epubcheck 5.1.0 (--failonwarnings: 0 errors, 0 warnings)
     // in bounded parallel batches of 3 so CI stays fast without spiking JVM RAM.
     for batch in generated_paths.chunks(3) {
@@ -208,9 +238,8 @@ fn real_cc_by_corpus_converts_and_passes_epubcheck_in_all_three_math_modes() {
             let handles: Vec<_> = batch
                 .iter()
                 .map(|path| {
-                    let script = &epubcheck_script;
                     scope.spawn(move || {
-                        let output = Command::new(script)
+                        let output = Command::new(epubcheck_script)
                             .arg(path)
                             .output()
                             .expect("tools/epubcheck.sh should execute");

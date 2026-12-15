@@ -5,93 +5,93 @@ use arxiv2pb_core::{
 };
 use proptest::prelude::*;
 
+const SUPPORTED_ID_CASES: &[(&str, &str, &str, Option<u32>)] = &[
+    ("1706.03762", "1706.03762", "1706.03762", None),
+    ("  2401.12345v2 ", "2401.12345v2", "2401.12345", Some(2)),
+    (
+        "https://arxiv.org/abs/1706.03762",
+        "1706.03762",
+        "1706.03762",
+        None,
+    ),
+    (
+        "https://arxiv.org/abs/1706.03762v7",
+        "1706.03762v7",
+        "1706.03762",
+        Some(7),
+    ),
+    (
+        "https://arxiv.org/pdf/1706.03762v7.pdf",
+        "1706.03762v7",
+        "1706.03762",
+        Some(7),
+    ),
+    (
+        "https://arxiv.org/pdf/2401.12345",
+        "2401.12345",
+        "2401.12345",
+        None,
+    ),
+    (
+        "https://arxiv.org/html/2401.12345v1#S2",
+        "2401.12345v1",
+        "2401.12345",
+        Some(1),
+    ),
+    (
+        "http://export.arxiv.org/abs/hep-th/9901001v2",
+        "hep-th/9901001v2",
+        "hep-th/9901001",
+        Some(2),
+    ),
+    (
+        "https://ar5iv.labs.arxiv.org/html/1207.0580",
+        "1207.0580",
+        "1207.0580",
+        None,
+    ),
+    (
+        "https://ar5iv.org/abs/1207.0580v3",
+        "1207.0580v3",
+        "1207.0580",
+        Some(3),
+    ),
+    (
+        "https://www.alphaxiv.org/abs/2401.12345",
+        "2401.12345",
+        "2401.12345",
+        None,
+    ),
+    (
+        "https://www.alphaxiv.org/overview/2401.12345v3",
+        "2401.12345v3",
+        "2401.12345",
+        Some(3),
+    ),
+    (
+        "alphaxiv.org/abs/2401.12345?tab=comments",
+        "2401.12345",
+        "2401.12345",
+        None,
+    ),
+    (
+        "https://doi.org/10.48550/arXiv.2401.12345",
+        "2401.12345",
+        "2401.12345",
+        None,
+    ),
+    ("arXiv: 2401.12345", "2401.12345", "2401.12345", None),
+    (
+        "arXiv:math.GT/0309136",
+        "math.GT/0309136",
+        "math.GT/0309136",
+        None,
+    ),
+];
+
 #[test]
 fn parses_all_supported_arxiv_and_alphaxiv_forms() {
-    let cases = [
-        ("1706.03762", "1706.03762", "1706.03762", None),
-        ("  2401.12345v2 ", "2401.12345v2", "2401.12345", Some(2)),
-        (
-            "https://arxiv.org/abs/1706.03762",
-            "1706.03762",
-            "1706.03762",
-            None,
-        ),
-        (
-            "https://arxiv.org/abs/1706.03762v7",
-            "1706.03762v7",
-            "1706.03762",
-            Some(7),
-        ),
-        (
-            "https://arxiv.org/pdf/1706.03762v7.pdf",
-            "1706.03762v7",
-            "1706.03762",
-            Some(7),
-        ),
-        (
-            "https://arxiv.org/pdf/2401.12345",
-            "2401.12345",
-            "2401.12345",
-            None,
-        ),
-        (
-            "https://arxiv.org/html/2401.12345v1#S2",
-            "2401.12345v1",
-            "2401.12345",
-            Some(1),
-        ),
-        (
-            "http://export.arxiv.org/abs/hep-th/9901001v2",
-            "hep-th/9901001v2",
-            "hep-th/9901001",
-            Some(2),
-        ),
-        (
-            "https://ar5iv.labs.arxiv.org/html/1207.0580",
-            "1207.0580",
-            "1207.0580",
-            None,
-        ),
-        (
-            "https://ar5iv.org/abs/1207.0580v3",
-            "1207.0580v3",
-            "1207.0580",
-            Some(3),
-        ),
-        (
-            "https://www.alphaxiv.org/abs/2401.12345",
-            "2401.12345",
-            "2401.12345",
-            None,
-        ),
-        (
-            "https://www.alphaxiv.org/overview/2401.12345v3",
-            "2401.12345v3",
-            "2401.12345",
-            Some(3),
-        ),
-        (
-            "alphaxiv.org/abs/2401.12345?tab=comments",
-            "2401.12345",
-            "2401.12345",
-            None,
-        ),
-        (
-            "https://doi.org/10.48550/arXiv.2401.12345",
-            "2401.12345",
-            "2401.12345",
-            None,
-        ),
-        ("arXiv: 2401.12345", "2401.12345", "2401.12345", None),
-        (
-            "arXiv:math.GT/0309136",
-            "math.GT/0309136",
-            "math.GT/0309136",
-            None,
-        ),
-    ];
-
-    for (raw, full, base, ver) in cases {
+    for &(raw, full, base, ver) in SUPPORTED_ID_CASES {
         let parsed = ArxivId::parse(raw).expect("valid arXiv input should parse");
         assert_eq!(parsed.as_str(), full);
         assert_eq!(parsed.base(), base);

@@ -19,8 +19,6 @@ use crate::raster::make_cover_png;
 
 use self::figures::{process_external_figures, process_inline_svgs};
 use self::math_assets::process_math;
-use self::nav::{build_nav_xhtml, build_toc_ncx};
-use self::package::build_content_opf;
 
 const EPUB_CSS: &str = include_str!("../epub.css");
 
@@ -208,21 +206,7 @@ pub fn convert_html_to_epub<W: Write + Seek>(
     let t_write = std::time::Instant::now();
     let chapters = transform_and_serialize(&mut dom, article, meta, source);
     stats.chapters = chapters.len();
-    for ch in &chapters {
-        archive.write_entry(&format!("EPUB/{}", ch.file_name), ch.xhtml.as_bytes(), true)?;
-    }
-    archive.write_entry(
-        "EPUB/nav.xhtml",
-        build_nav_xhtml(&chapters).as_bytes(),
-        true,
-    )?;
-    archive.write_entry(
-        "EPUB/toc.ncx",
-        build_toc_ncx(meta, &chapters).as_bytes(),
-        true,
-    )?;
-    let opf = build_content_opf(meta, options.include_cover(), &chapters, &archive.assets);
-    archive.write_entry("EPUB/content.opf", opf.as_bytes(), true)?;
+    package::write_chapters_and_package(&mut archive, meta, options.include_cover(), &chapters)?;
 
     stats.epub_bytes = archive.finish()?;
     stats.write_ms = t_write.elapsed().as_millis() as u32;
