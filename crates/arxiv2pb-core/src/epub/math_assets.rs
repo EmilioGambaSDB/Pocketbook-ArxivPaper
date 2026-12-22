@@ -13,6 +13,12 @@ use crate::raster::{safe_usvg_options, svg_to_gray4_png_with_opts};
 use super::EpubArchive;
 use super::figures::replace_with_placeholder;
 
+type MathBatch = (Vec<UniqueMathJob>, Vec<(NodeId, usize)>);
+type EqRenderResult = Result<(RenderedEqSvg, Vec<u8>), String>;
+struct UniqueMathJob {
+    norm: MathJob,
+    raw_alttext: String,
+}
 enum EqOutcome {
     Asset {
         href: String,
@@ -22,14 +28,6 @@ enum EqOutcome {
     },
     Fallback(String),
 }
-
-struct UniqueMathJob {
-    norm: MathJob,
-    raw_alttext: String,
-}
-
-type MathBatch = (Vec<UniqueMathJob>, Vec<(NodeId, usize)>);
-type EqRenderResult = Result<(RenderedEqSvg, Vec<u8>), String>;
 
 pub(crate) fn process_math<W: Write + Seek>(
     dom: &mut Dom,
@@ -108,74 +106,79 @@ fn collect_unique_math_jobs(dom: &Dom, maths: &[NodeId]) -> Result<MathBatch, Co
     Ok((unique_jobs, node_refs))
 }
 
+const EQ_CHUNK_SIZE: usize = 64;
+
 fn materialize_equations<W: Write + Seek>(
     jobs: &[UniqueMathJob],
     options: &ConvertOptions,
     archive: &mut EpubArchive<W>,
 ) -> Result<Vec<EqOutcome>, ConvertError> {
     let max_w = Some(options.eq_max_width_em());
-    let (ext, mime, compress, rendered): (_, _, _, Vec<EqRenderResult>) =
-        match options.math_format() {
-            // Fused rayon pass: mathra SVG -> immediate 4-bit PNG reusing one usvg::Options
-            // per worker thread and dropping intermediate SVGs immediately.
-            MathFormat::Png4Bit => (
-                "png",
-                "image/png",
-                false,
-                jobs.par_iter()
-                    .map_init(safe_usvg_options, |opts, job| {
-                        rasterize_png_job(job, max_w, opts)
-                    })
-                    .collect(),
-            ),
-            MathFormat::Svg => (
-                "svg",
-                "image/svg+xml",
-                true,
-                jobs.par_iter()
-                    .map(|job| {
-                        render_normalized_svg(&job.norm, &job.raw_alttext, max_w)
-                            .map(|mut eq| {
-                                let bytes = std::mem::take(&mut eq.svg).into_bytes();
-                                (eq, bytes)
-                            })
-                            .map_err(|fb| fb.readable_text)
-                    })
-                    .collect(),
-            ),
-            MathFormat::MathMl => return Ok(Vec::new()),
-        };
+    let (ext, mime, compress, is_png) = match options.math_format() {
+        MathFormat::Png4Bit => ("png", "image/png", false, true),
+        MathFormat::Svg => ("svg", "image/svg+xml", true, false),
+        MathFormat::MathMl => return Ok(Vec::new()),
+    };
 
-    let mut out = Vec::with_capacity(rendered.len());
-    for (res, job) in rendered.into_iter().zip(jobs.iter()) {
-        match res {
-            Ok((eq, bytes)) => {
-                let href = archive.add_image_asset("eq", ext, mime, &bytes, compress)?;
-                let (class, style) = if job.norm.display {
-                    ("math display", format!("width:{:.3}em", eq.width_em))
+    let mut out = Vec::with_capacity(jobs.len());
+    // Render and stream equations in bounded chunks so peak RSS stays <= 35 MiB even at 4,096 eqs.
+    for chunk in jobs.chunks(EQ_CHUNK_SIZE) {
+        let rendered: Vec<EqRenderResult> = chunk
+            .par_iter()
+            .map_init(safe_usvg_options, |opts, job| {
+                if is_png {
+                    rasterize_png_job(job, max_w, opts)
                 } else {
-                    (
-                        "math inline",
-                        format!(
-                            "height:{:.3}em;vertical-align:{:.3}em",
-                            eq.height_em, eq.valign_em
-                        ),
-                    )
-                };
-                out.push(EqOutcome::Asset {
-                    href,
-                    alt: first_non_empty(&[&eq.speech, &job.raw_alttext], "equation")
-                        .chars()
-                        .take(400)
-                        .collect(),
-                    class,
-                    style,
-                });
-            }
-            Err(fb) => out.push(EqOutcome::Fallback(fb)),
+                    render_normalized_svg(&job.norm, &job.raw_alttext, max_w)
+                        .map(|mut eq| {
+                            let bytes = std::mem::take(&mut eq.svg).into_bytes();
+                            (eq, bytes)
+                        })
+                        .map_err(|fb| fb.readable_text)
+                }
+            })
+            .collect();
+        for (res, job) in rendered.into_iter().zip(chunk.iter()) {
+            out.push(store_eq_result(res, job, ext, mime, compress, archive)?);
         }
     }
     Ok(out)
+}
+
+fn store_eq_result<W: Write + Seek>(
+    res: EqRenderResult,
+    job: &UniqueMathJob,
+    ext: &str,
+    mime: &'static str,
+    compress: bool,
+    archive: &mut EpubArchive<W>,
+) -> Result<EqOutcome, ConvertError> {
+    let (eq, bytes) = match res {
+        Ok(pair) => pair,
+        Err(fb) => return Ok(EqOutcome::Fallback(first_non_empty(&[&fb], "[math]"))),
+    };
+    let href = archive.add_image_asset("eq", ext, mime, &bytes, compress)?;
+    let (class, style) = if job.norm.display {
+        ("math display", format!("width:{:.3}em", eq.width_em))
+    } else {
+        (
+            "math inline",
+            format!(
+                "height:{:.3}em;vertical-align:{:.3}em",
+                eq.height_em, eq.valign_em
+            ),
+        )
+    };
+    let alt = first_non_empty(&[&eq.speech, &job.raw_alttext], "equation")
+        .chars()
+        .take(400)
+        .collect();
+    Ok(EqOutcome::Asset {
+        href,
+        alt,
+        class,
+        style,
+    })
 }
 
 fn rasterize_png_job(
@@ -185,8 +188,7 @@ fn rasterize_png_job(
 ) -> Result<(RenderedEqSvg, Vec<u8>), String> {
     let mut eq = render_normalized_svg(&job.norm, &job.raw_alttext, max_width)
         .map_err(|fb| fb.readable_text)?;
-    let w_px = (eq.width_em * Limits::EQ_PX_PER_EM).ceil().max(1.0) as u32;
-    let h_px = (eq.height_em * Limits::EQ_PX_PER_EM).ceil().max(1.0) as u32;
+    let (w_px, h_px) = crate::raster::bounded_eq_pixels(eq.width_em, eq.height_em);
     let png = svg_to_gray4_png_with_opts(&eq.svg, w_px, h_px, png::Compression::Balanced, opts)
         .map_err(|_| first_non_empty(&[&job.raw_alttext, &job.norm.alttext], "[math]"))?;
     eq.svg.clear();

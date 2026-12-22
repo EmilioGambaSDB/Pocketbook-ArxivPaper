@@ -7,14 +7,24 @@ use super::allowlist::parse_positive_int;
 /// Unwraps LaTeXML `<svg class="ltx_picture"><foreignObject>...</foreignObject></svg>` wrappers
 /// containing embedded media or mostly HTML text so `resvg` never silently drops them.
 pub fn unwrap_foreign_object_svgs(dom: &mut Dom, article: NodeId) {
-    let svgs: Vec<NodeId> = dom
-        .descendants(article)
-        .into_iter()
-        .filter(|&id| {
-            dom.element(id).is_some_and(|e| e.tag == "svg")
-                && !dom.has_ancestor(id, |a| a.tag == "math")
-        })
-        .collect();
+    let mut svgs = Vec::new();
+    let mut stack = vec![article];
+    while let Some(id) = stack.pop() {
+        let Some(el) = dom.element(id) else {
+            if let Some(n) = dom.get(id) {
+                stack.extend(n.children.iter().rev().copied());
+            }
+            continue;
+        };
+        if el.tag == "math" {
+            continue;
+        }
+        if el.tag == "svg" {
+            svgs.push(id);
+            continue;
+        }
+        stack.extend(dom.children_slice(id).iter().rev().copied());
+    }
 
     for svg_id in svgs {
         if dom.parent(svg_id).is_none() {
@@ -43,15 +53,25 @@ fn inspect_svg_contents(dom: &Dom, svg_id: NodeId) -> (Vec<NodeId>, bool, usize)
     let mut fos = Vec::new();
     let mut has_media = false;
     let mut primitives = 0usize;
-    for d in dom.descendants(svg_id) {
-        if let Some(el) = dom.element(d) {
-            match el.tag.to_ascii_lowercase().as_str() {
-                "foreignobject" => fos.push(d),
-                "img" | "object" | "embed" => has_media = true,
-                "path" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline"
-                | "text" => primitives += 1,
-                _ => {}
+    let mut stack = dom.children(svg_id);
+    while let Some(d) = stack.pop() {
+        let Some(el) = dom.element(d) else {
+            continue;
+        };
+        let low = el.tag.to_ascii_lowercase();
+        if low == "svg" {
+            continue;
+        }
+        match low.as_str() {
+            "foreignobject" => fos.push(d),
+            "img" | "object" | "embed" => has_media = true,
+            "path" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "text" => {
+                primitives += 1;
             }
+            _ => {}
+        }
+        if low != "foreignobject" {
+            stack.extend(dom.children_slice(d).iter().rev().copied());
         }
     }
     (fos, has_media, primitives)
@@ -69,9 +89,13 @@ pub fn convert_objects_and_embeds(dom: &mut Dom, article: NodeId) {
         .collect();
 
     for id in nodes {
+        if dom.parent(id).is_none() {
+            continue;
+        }
         let Some(el) = dom.element(id) else {
             continue;
         };
+        let is_object = el.tag == "object";
         let Some(src) = el
             .attr("data")
             .or_else(|| el.attr("src"))
@@ -79,7 +103,11 @@ pub fn convert_objects_and_embeds(dom: &mut Dom, article: NodeId) {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
         else {
-            dom.remove(id);
+            if is_object {
+                dom.unwrap(id);
+            } else {
+                dom.remove(id);
+            }
             continue;
         };
         let alt = el.attr("alt").unwrap_or("figure").to_owned();

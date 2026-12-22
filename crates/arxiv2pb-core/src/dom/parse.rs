@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::tree_builder::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
@@ -33,6 +34,8 @@ impl ElemName for OwnedName {
 struct DomSink {
     dom: RefCell<Dom>,
     names: RefCell<Vec<Option<QualName>>>,
+    templates: RefCell<HashMap<NodeId, NodeId>>,
+    mathml_integration: RefCell<HashSet<NodeId>>,
 }
 
 impl DomSink {
@@ -40,6 +43,8 @@ impl DomSink {
         Self {
             dom: RefCell::new(Dom::new()),
             names: RefCell::new(vec![None]),
+            templates: RefCell::new(HashMap::new()),
+            mathml_integration: RefCell::new(HashSet::new()),
         }
     }
 
@@ -126,7 +131,6 @@ impl TreeSink for DomSink {
     }
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> NodeId {
-        let template_contents = flags.template.then(|| self.alloc(NodeKind::Document, None));
         let el = Element {
             tag: (*name.local).to_owned(),
             ns: ns_from_html5(&name.ns),
@@ -134,10 +138,16 @@ impl TreeSink for DomSink {
                 .into_iter()
                 .map(|a| (attr_name(&a), a.value.to_string()))
                 .collect(),
-            template_contents,
-            mathml_integration_point: flags.mathml_annotation_xml_integration_point,
         };
-        self.alloc(NodeKind::Element(el), Some(name))
+        let id = self.alloc(NodeKind::Element(el), Some(name));
+        if flags.template {
+            let tpl = self.alloc(NodeKind::Document, None);
+            self.templates.borrow_mut().insert(id, tpl);
+        }
+        if flags.mathml_annotation_xml_integration_point {
+            self.mathml_integration.borrow_mut().insert(id);
+        }
+        id
     }
 
     fn create_comment(&self, _: StrTendril) -> NodeId {
@@ -179,11 +189,12 @@ impl TreeSink for DomSink {
     }
 
     fn get_template_contents(&self, target: &NodeId) -> NodeId {
-        self.dom
-            .borrow()
-            .element(*target)
-            .and_then(|e| e.template_contents)
-            .unwrap_or(NodeId(0))
+        if let Some(&id) = self.templates.borrow().get(target) {
+            return id;
+        }
+        let tpl = self.alloc(NodeKind::Document, None);
+        self.templates.borrow_mut().insert(*target, tpl);
+        tpl
     }
 
     fn append_before_sibling(&self, sibling: &NodeId, new_node: NodeOrText<NodeId>) {
@@ -194,7 +205,7 @@ impl TreeSink for DomSink {
                     let dom = self.dom.borrow();
                     dom.parent(*sibling).and_then(|p| {
                         let kids = &dom.get(p)?.children;
-                        let pos = kids.iter().position(|&c| c == *sibling)?;
+                        let pos = kids.iter().rposition(|&c| c == *sibling)?;
                         pos.checked_sub(1).map(|i| kids[i])
                     })
                 };
@@ -227,9 +238,6 @@ impl TreeSink for DomSink {
     }
 
     fn is_mathml_annotation_xml_integration_point(&self, handle: &NodeId) -> bool {
-        self.dom
-            .borrow()
-            .element(*handle)
-            .is_some_and(|e| e.mathml_integration_point)
+        self.mathml_integration.borrow().contains(handle)
     }
 }

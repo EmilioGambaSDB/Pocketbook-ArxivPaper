@@ -15,17 +15,17 @@ pub const DROP_SUBTREE_TAGS: &str = "script style noscript iframe frame frameset
 
 pub const ALLOWED_HTML_TAGS: &str = "article section aside div p h1 h2 h3 h4 h5 h6 blockquote pre code hr br wbr ul ol li dl dt dd figure figcaption table caption colgroup col thead tbody tfoot tr th td a span em strong b i u s small sub sup cite q abbr dfn kbd samp var mark time bdi bdo del ins img math svg";
 
-pub const ALLOWED_MATHML_TAGS: &str = "math semantics annotation mrow mi mn mo mtext mspace ms mfrac msqrt mroot mstyle merror mpadded mphantom mfenced menclose msub msup msubsup munder mover munderover mmultiscripts mprescripts none mtable mtr mlabeledtr mtd maligngroup malignmark mglyph maction";
+pub const ALLOWED_MATHML_TAGS: &str = "math semantics annotation mrow mi mn mo mtext mspace ms mfrac msqrt mroot mstyle merror mpadded mphantom mfenced menclose msub msup msubsup munder mover munderover mmultiscripts mprescripts none mtable mtr mlabeledtr mtd maligngroup malignmark maction";
 
-pub const ALLOWED_SVG_TAGS: &str = "svg g path line rect circle ellipse polygon polyline text tspan defs clipPath linearGradient radialGradient stop marker title desc";
+pub const ALLOWED_SVG_TAGS: &str = "svg g path line rect circle ellipse polygon polyline text tspan defs clipPath linearGradient radialGradient stop marker desc";
 
-pub const ALLOWED_SVG_ATTRS: &str = "xmlns viewBox width height version preserveAspectRatio id class transform d x y x1 y1 x2 y2 cx cy r rx ry points fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit opacity font-family font-size font-weight font-style text-anchor dominant-baseline dx dy offset stop-color stop-opacity clip-path marker-start marker-mid marker-end refX refY markerWidth markerHeight orient gradientUnits gradientTransform overflow";
+pub const ALLOWED_SVG_ATTRS: &str = "viewBox width height version preserveAspectRatio id class transform d x y x1 y1 x2 y2 cx cy r rx ry points fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-dasharray stroke-dashoffset stroke-miterlimit opacity font-family font-size font-weight font-style text-anchor dominant-baseline dx dy offset stop-color stop-opacity clip-path marker-start marker-mid marker-end refX refY markerWidth markerHeight orient gradientUnits gradientTransform overflow";
 
-pub const ALLOWED_MATHML_ATTRS: &str = "xmlns display alttext id class dir encoding mathvariant mathsize mathcolor mathbackground displaystyle scriptlevel lspace rspace stretchy symmetric maxsize minsize largeop movablelimits accent accentunder fence separator form linethickness numalign denomalign bevelled width height depth linebreak open close separators notation columnalign rowalign columnspacing rowspacing columnlines rowlines frame framespacing equalrows equalcolumns columnspan rowspan align side minlabelspacing";
+pub const ALLOWED_MATHML_ATTRS: &str = "display alttext id class dir encoding mathvariant mathsize mathcolor mathbackground displaystyle scriptlevel lspace rspace stretchy symmetric maxsize minsize largeop movablelimits accent accentunder fence separator form linethickness numalign denomalign bevelled width height depth linebreak open close separators notation columnalign rowalign columnspacing rowspacing columnlines rowlines frame framespacing equalrows equalcolumns columnspan rowspan align side minlabelspacing";
 
-pub const BLOCK_TAGS: &str = "address article aside blockquote dd details div dl dt figcaption figure h1 h2 h3 h4 h5 h6 hr li ol p pre section table ul";
+pub const BLOCK_TAGS: &str = "article aside blockquote dd div dl dt figcaption figure h1 h2 h3 h4 h5 h6 hr li ol p pre section table ul";
 
-pub const INLINE_CONTAINERS: &str = "p a h1 h2 h3 h4 h5 h6 span em strong caption b i u s small cite code kbd samp var abbr dfn q sub sup mark time bdi bdo del ins";
+pub const INLINE_CONTAINERS: &str = "p pre a h1 h2 h3 h4 h5 h6 span em strong caption b i u s small cite code kbd samp var abbr dfn q sub sup mark time bdi bdo del ins";
 
 pub const FLOW_PARENTS: &str = "article section aside div blockquote figure figcaption li dd td th";
 
@@ -40,15 +40,23 @@ pub fn clean_id_attr(raw: &str) -> Option<String> {
     let cleaned: String = raw
         .trim()
         .chars()
-        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .filter(|&c| {
+            !c.is_whitespace()
+                && !c.is_control()
+                && !matches!(c, '%' | '#' | '<' | '>' | '"' | '\'' | '\\' | '/' | '?')
+        })
         .collect();
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
 #[must_use]
 pub fn parse_positive_int(val: &str) -> Option<String> {
+    parse_bounded_int(val, 8192)
+}
+
+fn parse_bounded_int(val: &str, max: u32) -> Option<String> {
     let n: u32 = val.trim().parse().ok()?;
-    (n >= 1).then(|| n.to_string())
+    (1..=max).contains(&n).then(|| n.to_string())
 }
 
 #[must_use]
@@ -65,7 +73,8 @@ fn filter_global_attr(name: &str, val: &str) -> Option<String> {
             let joined = val.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
             (!joined.is_empty()).then_some(joined)
         }
-        "title" | "lang" | "epub:type" if !val.is_empty() => Some(val.to_owned()),
+        "title" if !val.is_empty() => Some(val.to_owned()),
+        "lang" if is_valid_bcp47(val) => Some(val.to_owned()),
         "dir" if matches!(val, "ltr" | "rtl" | "auto") => Some(val.to_owned()),
         _ => None,
     }
@@ -74,22 +83,48 @@ fn filter_global_attr(name: &str, val: &str) -> Option<String> {
 fn filter_tag_attr(tag: &str, name: &str, val: &str) -> Option<String> {
     match (tag, name) {
         ("img", "alt") => Some(val.to_owned()),
-        ("img", "width") | ("td" | "th", "colspan" | "rowspan") | ("col" | "colgroup", "span") => {
-            parse_positive_int(val)
+        ("img", "width") => parse_bounded_int(val, 8192),
+        ("td" | "th", "colspan" | "rowspan") | ("col" | "colgroup", "span") => {
+            parse_bounded_int(val, 1000)
         }
         ("th", "scope") if matches!(val, "row" | "col" | "rowgroup" | "colgroup") => {
             Some(val.to_owned())
         }
-        ("ol", "start") | ("li", "value") if val.parse::<i32>().is_ok() => Some(val.to_owned()),
+        ("ol", "start") | ("li", "value") => val.parse::<i32>().ok().map(|n| n.to_string()),
         ("ol", "type") if matches!(val, "1" | "a" | "A" | "i" | "I") => Some(val.to_owned()),
         ("ol", "reversed") => Some("reversed".to_owned()),
         ("blockquote" | "q", "cite") => {
             let u = Url::parse(val).ok()?;
-            matches!(u.scheme(), "http" | "https").then(|| u.into())
+            (matches!(u.scheme(), "http" | "https")
+                && u.username().is_empty()
+                && u.password().is_none())
+            .then(|| u.into())
         }
-        ("time", "datetime") if !val.is_empty() => Some(val.to_owned()),
+        ("time", "datetime") if is_valid_datetime(val) => Some(val.to_owned()),
         _ => None,
     }
+}
+
+fn is_valid_bcp47(val: &str) -> bool {
+    !val.is_empty()
+        && val.len() <= 35
+        && val.split('-').enumerate().all(|(i, sub)| {
+            !sub.is_empty()
+                && sub.len() <= 8
+                && if i == 0 {
+                    sub.bytes().all(|b| b.is_ascii_alphabetic())
+                } else {
+                    sub.bytes().all(|b| b.is_ascii_alphanumeric())
+                }
+        })
+}
+
+fn is_valid_datetime(val: &str) -> bool {
+    (4..=35).contains(&val.len())
+        && val.as_bytes()[0..4].iter().all(u8::is_ascii_digit)
+        && val.bytes().all(|b| {
+            b.is_ascii_digit() || matches!(b, b'-' | b':' | b'T' | b'Z' | b'.' | b'+' | b' ')
+        })
 }
 
 /// Extracts a URI scheme ignoring embedded ASCII control/whitespace obfuscation.
@@ -135,6 +170,9 @@ pub fn sanitize_anchor_href(raw: &str, effective_base: &str, meta: &PaperMeta) -
         }
         joined
     };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
     if let Some(frag) = same_paper_fragment(&parsed, meta) {
         return Some(format!("#{}", encode_spaces(frag)));
     }
@@ -161,4 +199,27 @@ fn encode_spaces(s: &str) -> String {
         }
     }
     out
+}
+
+pub(crate) fn percent_decode(s: &str) -> String {
+    let hex = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let (bytes, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_owned())
 }

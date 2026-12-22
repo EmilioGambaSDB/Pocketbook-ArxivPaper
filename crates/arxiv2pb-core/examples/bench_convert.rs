@@ -45,12 +45,15 @@ impl OfflineCorpusFetcher {
     }
 
     fn resolve(&self, url: &str) -> Option<PathBuf> {
-        if let Some(fname) = self.url_to_file.get(url) {
-            return Some(self.assets_dir.join(fname));
+        let fname = self
+            .url_to_file
+            .get(url)
+            .or_else(|| self.basename_to_file.get(url.rsplit('/').next()?))?;
+        let mut comps = Path::new(fname).components();
+        match (comps.next(), comps.next()) {
+            (Some(std::path::Component::Normal(_)), None) => Some(self.assets_dir.join(fname)),
+            _ => None,
         }
-        let base = url.rsplit('/').next()?;
-        let fname = self.basename_to_file.get(base)?;
-        Some(self.assets_dir.join(fname))
     }
 }
 
@@ -151,8 +154,16 @@ fn run() -> Result<(), String> {
     let html_bytes =
         fs::read(paper_dir.join("paper.html")).map_err(|e| format!("read paper.html: {e}"))?;
 
-    if let Some(parent) = out_epub.parent() {
+    if let Some(parent) = out_epub.parent()
+        && !parent.as_os_str().is_empty()
+    {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    if fs::symlink_metadata(&out_epub).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!(
+            "refusing to overwrite symlink {}",
+            out_epub.display()
+        ));
     }
 
     let fetcher = OfflineCorpusFetcher::from_meta(&paper_dir, &meta_json);
@@ -179,10 +190,9 @@ fn run() -> Result<(), String> {
     )
     .map_err(|e| format!("convert failed: {e}"))?;
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let out_bytes = fs::metadata(&out_epub).map_or(0, |m| m.len());
 
     println!(
-        "id={} mode={} wall_ms={elapsed_ms:.1} parse_ms={} cover_ms={} figures_ms={} math_ms={} write_ms={} epub_bytes={out_bytes} math_rendered={} math_failed={} figures={} chapters={}",
+        "id={} mode={} wall_ms={elapsed_ms:.1} parse_ms={} cover_ms={} figures_ms={} math_ms={} write_ms={} epub_bytes={} math_rendered={} math_failed={} figures={} chapters={}",
         meta.arxiv_id,
         mode,
         stats.parse_ms,
@@ -190,6 +200,7 @@ fn run() -> Result<(), String> {
         stats.figures_ms,
         stats.math_ms,
         stats.write_ms,
+        stats.epub_bytes,
         stats.math_rendered,
         stats.math_failed,
         stats.figures_embedded,

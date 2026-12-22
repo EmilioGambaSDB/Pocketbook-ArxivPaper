@@ -1,6 +1,6 @@
 //! Read-only traversal, text extraction, and subtree serialization helpers on [`Dom`].
 
-use super::{Dom, Element, Node, NodeId, NodeKind, serialize_node};
+use super::{Dom, Element, NodeId, NodeKind, serialize_node};
 
 impl Dom {
     /// Pre-order traversal snapshot (including `root`).
@@ -32,13 +32,13 @@ impl Dom {
     #[must_use]
     pub fn text_content(&self, root: NodeId) -> String {
         let mut out = String::new();
-        for id in self.descendants(root) {
-            if let Some(Node {
-                kind: NodeKind::Text(t),
-                ..
-            }) = self.get(id)
-            {
-                out.push_str(t);
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if let Some(node) = self.get(id) {
+                if let NodeKind::Text(t) = &node.kind {
+                    out.push_str(t);
+                }
+                stack.extend(node.children.iter().rev().copied());
             }
         }
         out
@@ -46,27 +46,35 @@ impl Dom {
 
     #[must_use]
     pub fn text_char_count(&self, root: NodeId) -> usize {
-        self.descendants(root)
-            .into_iter()
-            .filter_map(|id| match &self.get(id)?.kind {
-                NodeKind::Text(t) => Some(t.chars().filter(|c| !c.is_whitespace()).count()),
-                _ => None,
-            })
-            .sum()
+        let mut count = 0usize;
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if let Some(node) = self.get(id) {
+                if let NodeKind::Text(t) = &node.kind {
+                    count += t.chars().filter(|c| !c.is_whitespace()).count();
+                }
+                stack.extend(node.children.iter().rev().copied());
+            }
+        }
+        count
     }
 
     #[must_use]
     pub fn has_meaningful_content(&self, root: NodeId) -> bool {
-        self.descendants(root)
-            .into_iter()
-            .skip(1)
-            .any(|id| match self.get(id).map(|n| &n.kind) {
-                Some(NodeKind::Text(t)) => !t.trim().is_empty(),
-                Some(NodeKind::Element(e)) => {
-                    matches!(e.tag.as_str(), "img" | "math" | "svg" | "hr")
+        let mut stack = self.children(root);
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.get(id) else {
+                continue;
+            };
+            match &node.kind {
+                NodeKind::Text(t) if !t.trim().is_empty() => return true,
+                NodeKind::Element(e) if matches!(e.tag.as_str(), "img" | "math" | "svg" | "hr") => {
+                    return true;
                 }
-                _ => false,
-            })
+                _ => stack.extend(node.children.iter().rev().copied()),
+            }
+        }
+        false
     }
 
     #[must_use]

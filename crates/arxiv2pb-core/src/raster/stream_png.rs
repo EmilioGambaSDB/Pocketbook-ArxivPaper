@@ -14,7 +14,12 @@ pub(crate) fn try_stream_png_to_gray(
     raw_bytes: &[u8],
     max_width: u32,
 ) -> Result<Option<GrayImage>, RasterError> {
-    let mut decoder = png::Decoder::new(Cursor::new(raw_bytes));
+    let limits = png::Limits {
+        bytes: 32 * 1024 * 1024,
+    };
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(raw_bytes), limits);
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
@@ -38,7 +43,7 @@ pub(crate) fn try_stream_png_to_gray(
         for sy in 0..src_h as usize {
             let row = next_png_row(&mut reader)?;
             let dst = &mut out.as_mut()[sy * src_w_us..(sy + 1) * src_w_us];
-            convert_row_to_luma(row, color_type, src_w_us, dst);
+            convert_row_to_luma(row, color_type, dst);
         }
         return Ok(Some(out));
     }
@@ -47,7 +52,7 @@ pub(crate) fn try_stream_png_to_gray(
     let mut luma_row = vec![0u8; src_w_us];
     for sy in 0..src_h as usize {
         let row = next_png_row(&mut reader)?;
-        convert_row_to_luma(row, color_type, src_w_us, &mut luma_row);
+        convert_row_to_luma(row, color_type, &mut luma_row);
         downsampler.push_row(sy, &luma_row);
     }
     Ok(Some(downsampler.finish()))
@@ -61,15 +66,10 @@ fn next_png_row<'a>(reader: &'a mut png::Reader<Cursor<&[u8]>>) -> Result<&'a [u
         .ok_or_else(|| RasterError::Decode("truncated PNG image data".to_owned()))
 }
 
-pub(crate) fn convert_row_to_luma(
-    src: &[u8],
-    color_type: png::ColorType,
-    width: usize,
-    dst: &mut [u8],
-) {
+pub(crate) fn convert_row_to_luma(src: &[u8], color_type: png::ColorType, dst: &mut [u8]) {
     match color_type {
         png::ColorType::Grayscale => {
-            let n = width.min(src.len()).min(dst.len());
+            let n = src.len().min(dst.len());
             dst[..n].copy_from_slice(&src[..n]);
         }
         png::ColorType::GrayscaleAlpha => {

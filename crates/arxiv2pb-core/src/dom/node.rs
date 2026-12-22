@@ -23,8 +23,6 @@ pub struct Element {
     pub tag: String,
     pub ns: Ns,
     pub attrs: Vec<(String, String)>,
-    pub(crate) template_contents: Option<NodeId>,
-    pub(crate) mathml_integration_point: bool,
 }
 
 impl Element {
@@ -53,12 +51,6 @@ impl Element {
     pub fn has_class(&self, cls: &str) -> bool {
         self.attr("class")
             .is_some_and(|c| c.split_ascii_whitespace().any(|t| t == cls))
-    }
-
-    #[must_use]
-    pub fn has_class_prefix(&self, prefix: &str) -> bool {
-        self.attr("class")
-            .is_some_and(|c| c.split_ascii_whitespace().any(|t| t.starts_with(prefix)))
     }
 }
 

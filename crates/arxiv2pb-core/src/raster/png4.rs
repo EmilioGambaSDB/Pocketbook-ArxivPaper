@@ -11,8 +11,8 @@ pub(crate) struct BoxDownsampler {
     src_h: u32,
     dst_w: usize,
     dst_h: u32,
-    x_map: Vec<usize>,
-    acc_sum: Vec<u32>,
+    x_map: Vec<u16>,
+    acc_sum: Vec<u64>,
     acc_cnt: Vec<u32>,
     cur_dy: usize,
     out: GrayImage,
@@ -21,8 +21,8 @@ pub(crate) struct BoxDownsampler {
 impl BoxDownsampler {
     pub(crate) fn new(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Self {
         let dst_w_us = dst_w as usize;
-        let x_map = (0..src_w as usize)
-            .map(|sx| ((sx as u64 * u64::from(dst_w)) / u64::from(src_w)) as usize)
+        let x_map = (0..u64::from(src_w))
+            .map(|sx| ((sx * u64::from(dst_w)) / u64::from(src_w)) as u16)
             .collect();
         Self {
             src_h,
@@ -43,8 +43,9 @@ impl BoxDownsampler {
             self.cur_dy = dy;
         }
         for (&dx, &y8) in self.x_map.iter().zip(luma_row.iter()) {
-            self.acc_sum[dx] += u32::from(y8);
-            self.acc_cnt[dx] += 1;
+            let idx = usize::from(dx);
+            self.acc_sum[idx] += u64::from(y8);
+            self.acc_cnt[idx] += 1;
         }
     }
 
@@ -62,8 +63,9 @@ impl BoxDownsampler {
             .zip(self.acc_cnt.iter_mut())
             .zip(dst_row.iter_mut())
         {
-            if let Some(avg) = (*sum + (*cnt / 2)).checked_div(*cnt) {
-                *dst = avg as u8;
+            if *cnt > 0 {
+                let c = u64::from(*cnt);
+                *dst = ((*sum + c / 2) / c) as u8;
                 *sum = 0;
                 *cnt = 0;
             }
@@ -73,11 +75,12 @@ impl BoxDownsampler {
 
 #[inline]
 pub(crate) fn scaled_dims(src_w: u32, src_h: u32, max_width: u32) -> (u32, u32) {
-    if src_w <= max_width {
+    let cap = max_width.max(1);
+    if src_w <= cap {
         return (src_w, src_h);
     }
-    let new_h = ((u64::from(src_h) * u64::from(max_width)) / u64::from(src_w)).max(1) as u32;
-    (max_width, new_h)
+    let new_h = ((u64::from(src_h) * u64::from(cap)) / u64::from(src_w)).max(1) as u32;
+    (cap, new_h)
 }
 
 #[inline]

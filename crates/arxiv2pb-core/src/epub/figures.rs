@@ -6,8 +6,8 @@ use std::io::{Seek, Write};
 use url::Url;
 
 use crate::dom::{Dom, NodeId};
-use crate::model::{ConvertError, ConvertOptions, ConvertStats, Limits};
-use crate::raster::{encode_figure, inline_svg_to_gray4_png};
+use crate::model::{ConvertError, ConvertOptions, ConvertStats, FigureColor, Limits};
+use crate::raster::{encode_figure, render_svg_to_pixmap_with_opts, safe_usvg_options};
 
 use super::{EpubArchive, FigureFetchError, FigureFetcher};
 
@@ -29,27 +29,41 @@ pub(crate) fn process_inline_svgs<W: Write + Seek>(
     archive: &mut EpubArchive<W>,
     stats: &mut ConvertStats,
 ) -> Result<(), ConvertError> {
-    let svgs: Vec<NodeId> = dom
-        .descendants(article)
-        .into_iter()
-        .filter(|&id| {
-            dom.element(id).is_some_and(|e| e.tag == "svg")
-                && !dom.has_ancestor(id, |a| a.tag == "math")
-        })
-        .collect();
-
+    let (mut svgs, mut stack) = (Vec::new(), vec![article]);
+    while let Some(id) = stack.pop() {
+        match dom.element(id).map(|e| e.tag.as_str()) {
+            Some("math") => {}
+            Some("svg") => svgs.push(id),
+            _ => stack.extend(dom.children_slice(id).iter().rev().copied()),
+        }
+    }
+    let (opts, mut count) = (safe_usvg_options(), 0usize);
     for svg_id in svgs {
         if dom.parent(svg_id).is_none() {
             continue;
         }
-        let svg_xml = dom.serialize_subtree_xml(svg_id);
-        let Ok(png_bytes) = inline_svg_to_gray4_png(&svg_xml, options.max_figure_width()) else {
+        if count >= Limits::MAX_FIGURES_PER_PAPER {
+            replace_with_placeholder(dom, svg_id, "figure-missing", "[figure limit exceeded]");
+            stats.figures_failed += 1;
+            continue;
+        }
+        count += 1;
+        let xml = dom.serialize_subtree_xml(svg_id);
+        let pm =
+            render_svg_to_pixmap_with_opts(xml.as_bytes(), None, options.max_figure_width(), &opts);
+        let res = pm.and_then(|p| match options.figure_color() {
+            FigureColor::Grayscale => {
+                crate::raster::png4::encode_pixmap_gray4_png(&p, png::Compression::Balanced)
+            }
+            FigureColor::Color => crate::raster::png4::encode_pixmap_rgb_png(&p),
+        });
+        let Ok(png_bytes) = res else {
             dom.remove(svg_id);
             stats.figures_failed += 1;
             continue;
         };
         let href = archive.add_image_asset("svg", "png", "image/png", &png_bytes, false)?;
-        let elem_id = dom
+        let eid = dom
             .element(svg_id)
             .and_then(|e| e.attr("id"))
             .map(str::to_owned);
@@ -61,10 +75,10 @@ pub(crate) fn process_inline_svgs<W: Write + Seek>(
                 ("class", "figure-svg".to_owned()),
             ],
         );
-        if let Some(eid) = elem_id
+        if let Some(id) = eid
             && let Some(el) = dom.element_mut(img)
         {
-            el.set_attr("id", eid);
+            el.set_attr("id", id);
         }
         dom.replace(svg_id, img);
         stats.figures_embedded += 1;
@@ -134,7 +148,7 @@ fn collect_external_figure_refs(
             .filter(|e| e.tag == "img")
             .and_then(|e| e.attr("src"))
             .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with("images/"))
+            .filter(|s| !s.is_empty())
         else {
             continue;
         };
@@ -173,7 +187,7 @@ fn encode_and_store_figure<W: Write + Seek>(
     if raw_bytes.len() > Limits::MAX_FIGURE_BYTES {
         return Ok(FigureOutcome::Failed);
     }
-    let is_svg = url.to_ascii_lowercase().ends_with(".svg");
+    let is_svg = Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".svg"));
     let Ok(enc) = encode_figure(
         raw_bytes,
         is_svg,
@@ -193,11 +207,8 @@ fn apply_figure_outcomes(
     stats: &mut ConvertStats,
 ) {
     for &(img_id, opt_idx) in node_refs {
-        match opt_idx
-            .and_then(|i| outcomes.get(i))
-            .unwrap_or(&FigureOutcome::Failed)
-        {
-            FigureOutcome::Embedded(href) => {
+        match opt_idx.and_then(|i| outcomes.get(i)) {
+            Some(FigureOutcome::Embedded(href)) => {
                 if let Some(el) = dom.element_mut(img_id) {
                     el.set_attr("src", href.clone());
                     el.remove_attr("height");
@@ -207,7 +218,7 @@ fn apply_figure_outcomes(
                 }
                 stats.figures_embedded += 1;
             }
-            FigureOutcome::Blocked => {
+            Some(FigureOutcome::Blocked) => {
                 replace_with_placeholder(
                     dom,
                     img_id,
@@ -216,7 +227,7 @@ fn apply_figure_outcomes(
                 );
                 stats.figures_blocked += 1;
             }
-            FigureOutcome::Failed => {
+            Some(FigureOutcome::Failed) | None => {
                 replace_with_placeholder(dom, img_id, "figure-missing", "[figure unavailable]");
                 stats.figures_failed += 1;
             }

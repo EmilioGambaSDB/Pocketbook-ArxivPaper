@@ -7,7 +7,7 @@ pub mod xml;
 
 pub use node::{Element, Node, NodeId, NodeKind, Ns};
 pub use parse::parse_html;
-pub use xml::{XmlBuilder, push_xml_attr, push_xml_text, serialize_node};
+pub use xml::{XmlBuilder, has_visible_xml_text, push_xml_attr, push_xml_text, serialize_node};
 
 #[derive(Debug, Clone)]
 pub struct Dom {
@@ -40,6 +40,10 @@ impl Dom {
         id
     }
 
+    pub(crate) fn alloc_fragment(&mut self) -> NodeId {
+        self.alloc(NodeKind::Document)
+    }
+
     /// Creates an HTML element with ergonomic slice/array attributes: `dom.el("a", [("href", "#x")])`.
     pub fn el<K, V>(
         &mut self,
@@ -57,8 +61,6 @@ impl Dom {
                 .into_iter()
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
-            template_contents: None,
-            mathml_integration_point: false,
         }))
     }
 
@@ -113,8 +115,13 @@ impl Dom {
     }
 
     #[must_use]
+    pub fn children_slice(&self, id: NodeId) -> &[NodeId] {
+        self.get(id).map_or(&[], |n| n.children.as_slice())
+    }
+
+    #[must_use]
     pub fn children(&self, id: NodeId) -> Vec<NodeId> {
-        self.get(id).map_or_else(Vec::new, |n| n.children.clone())
+        self.children_slice(id).to_vec()
     }
 
     #[must_use]

@@ -2,8 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::dom::{Dom, Node, NodeId, NodeKind, push_xml_text, serialize_node};
+use crate::dom::{
+    Dom, Node, NodeId, NodeKind, has_visible_xml_text, push_xml_text, serialize_node,
+};
 use crate::model::{HtmlSource, PaperMeta};
+
+use super::allowlist::percent_decode;
 
 /// A single serialized EPUB 3.3 XHTML 5 chapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,15 +22,16 @@ pub struct ChapterXhtml {
 pub(crate) struct DraftChapter {
     pub title: String,
     pub file_name: String,
-    pub nodes: Vec<NodeId>,
+    pub root: NodeId,
 }
 
 /// Splits top-level `<section>`, `.ltx_appendix`, and `.ltx_bibliography` elements into chapters.
 pub(crate) fn split_chapters(dom: &mut Dom, article: NodeId) -> Vec<DraftChapter> {
+    let front_root = dom.alloc_fragment();
     let mut chapters = vec![DraftChapter {
         title: "Title page".to_owned(),
         file_name: "front.xhtml".to_owned(),
-        nodes: Vec::new(),
+        root: front_root,
     }];
 
     for child in dom.children(article) {
@@ -35,13 +40,16 @@ pub(crate) fn split_chapters(dom: &mut Dom, article: NodeId) -> Vec<DraftChapter
                 || el.has_class("ltx_appendix")
                 || el.has_class("ltx_bibliography");
             if is_sec {
+                let ch_root = dom.alloc_fragment();
+                let title = extract_heading_title(dom, child);
+                dom.append(ch_root, child);
                 chapters.push(DraftChapter {
-                    title: extract_heading_title(dom, child),
+                    title,
                     file_name: format!("ch{:02}.xhtml", chapters.len()),
-                    nodes: vec![child],
+                    root: ch_root,
                 });
-            } else if let Some(last) = chapters.last_mut() {
-                last.nodes.push(child);
+            } else if let Some(last) = chapters.last() {
+                dom.append(last.root, child);
             }
         } else if let Some(Node {
             kind: NodeKind::Text(t),
@@ -51,8 +59,8 @@ pub(crate) fn split_chapters(dom: &mut Dom, article: NodeId) -> Vec<DraftChapter
         {
             let p = dom.el::<&str, &str>("p", []);
             dom.append(p, child);
-            if let Some(last) = chapters.last_mut() {
-                last.nodes.push(p);
+            if let Some(last) = chapters.last() {
+                dom.append(last.root, p);
             }
         }
     }
@@ -69,7 +77,7 @@ fn extract_heading_title(dom: &Dom, section: NodeId) -> String {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            if !title.is_empty() {
+            if has_visible_xml_text(&title) {
                 return title;
             }
         }
@@ -79,55 +87,54 @@ fn extract_heading_title(dom: &Dom, section: NodeId) -> String {
 
 pub(crate) fn deduplicate_ids(dom: &mut Dom, chapters: &[DraftChapter]) {
     let mut seen = HashSet::new();
+    let mut next_suffix: HashMap<String, u32> = HashMap::new();
     for ch in chapters {
-        for &root in &ch.nodes {
-            for id in dom.descendants(root) {
-                let Some(raw) = dom
-                    .element(id)
-                    .and_then(|e| e.attr("id"))
-                    .map(str::to_owned)
-                else {
-                    continue;
-                };
-                if seen.insert(raw.clone()) {
-                    continue;
-                }
-                let unique = next_unique_id(&raw, &mut seen);
-                if let Some(el) = dom.element_mut(id) {
-                    el.set_attr("id", unique);
-                }
+        for id in dom.descendants(ch.root) {
+            let Some(raw) = dom
+                .element(id)
+                .and_then(|e| e.attr("id"))
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if seen.insert(raw.clone()) {
+                continue;
+            }
+            let unique = next_unique_id(&raw, &mut seen, &mut next_suffix);
+            if let Some(el) = dom.element_mut(id) {
+                el.set_attr("id", unique);
             }
         }
     }
 }
 
-fn next_unique_id(raw: &str, seen: &mut HashSet<String>) -> String {
-    let mut suffix = 2u32;
+fn next_unique_id(
+    raw: &str,
+    seen: &mut HashSet<String>,
+    next_suffix: &mut HashMap<String, u32>,
+) -> String {
+    let entry = next_suffix.entry(raw.to_owned()).or_insert(2);
     loop {
-        let candidate = format!("{raw}-dup{suffix}");
+        let candidate = format!("{raw}-dup{}", *entry);
+        *entry += 1;
         if seen.insert(candidate.clone()) {
             return candidate;
         }
-        suffix += 1;
     }
 }
 
 pub(crate) fn fix_cross_chapter_links(dom: &mut Dom, chapters: &[DraftChapter]) {
     let mut id_map: HashMap<String, &str> = HashMap::new();
     for ch in chapters {
-        for &root in &ch.nodes {
-            for id in dom.descendants(root) {
-                if let Some(eid) = dom.element(id).and_then(|e| e.attr("id")) {
-                    id_map.entry(eid.to_owned()).or_insert(&ch.file_name);
-                }
+        for id in dom.descendants(ch.root) {
+            if let Some(eid) = dom.element(id).and_then(|e| e.attr("id")) {
+                id_map.entry(eid.to_owned()).or_insert(&ch.file_name);
             }
         }
     }
 
     for ch in chapters {
-        for &root in &ch.nodes {
-            rewrite_chapter_anchors(dom, root, &ch.file_name, &id_map);
-        }
+        rewrite_chapter_anchors(dom, ch.root, &ch.file_name, &id_map);
     }
 }
 
@@ -147,7 +154,7 @@ fn rewrite_chapter_anchors(
         .collect();
 
     for a_id in anchors {
-        let Some(frag) = dom
+        let Some(raw_frag) = dom
             .element(a_id)
             .and_then(|e| e.attr("href"))
             .and_then(|h| h.strip_prefix('#'))
@@ -155,11 +162,14 @@ fn rewrite_chapter_anchors(
         else {
             continue;
         };
-        match id_map.get(&frag) {
+        let target = id_map
+            .get(&raw_frag)
+            .or_else(|| id_map.get(&percent_decode(&raw_frag)));
+        match target {
             None => unwrap_dangling_anchor(dom, a_id),
-            Some(&target) if target != cur_file => {
+            Some(&target_file) if target_file != cur_file => {
                 if let Some(el) = dom.element_mut(a_id) {
-                    el.set_attr("href", format!("{target}#{frag}"));
+                    el.set_attr("href", format!("{target_file}#{raw_frag}"));
                 }
             }
             Some(_) => {}
@@ -186,16 +196,14 @@ pub(crate) fn serialize_chapters(
 ) -> Vec<ChapterXhtml> {
     let mut out = Vec::with_capacity(chapters.len());
     for ch in chapters {
-        if ch.nodes.is_empty() && ch.file_name != "front.xhtml" {
+        if dom.children_slice(ch.root).is_empty() && ch.file_name != "front.xhtml" {
             continue;
         }
         let (mut body, mut has_mathml, mut has_svg) = (String::with_capacity(8192), false, false);
         if ch.file_name == "front.xhtml" {
             write_front_header(&mut body, meta, source);
         }
-        for &node in &ch.nodes {
-            serialize_node(dom, node, &mut body, &mut has_mathml, &mut has_svg);
-        }
+        serialize_node(dom, ch.root, &mut body, &mut has_mathml, &mut has_svg);
         out.push(ChapterXhtml {
             title: ch.title.clone(),
             file_name: ch.file_name.clone(),

@@ -54,10 +54,10 @@ fn build_content_opf(
 
 fn write_opf_metadata(x: &mut XmlBuilder, meta: &PaperMeta, include_cover: bool) {
     let bookid = format!("arxiv:{}", meta.arxiv_id.as_str());
-    let title = if meta.title.trim().is_empty() {
-        meta.arxiv_id.as_str()
-    } else {
+    let title = if crate::dom::has_visible_xml_text(&meta.title) {
         meta.title.as_str()
+    } else {
+        meta.arxiv_id.as_str()
     };
     let iso_date = meta.published.as_deref().and_then(valid_iso_date);
     let modified = iso_date.map_or_else(
@@ -77,11 +77,11 @@ fn write_opf_metadata(x: &mut XmlBuilder, meta: &PaperMeta, include_cover: bool)
         .authors
         .iter()
         .map(|a| a.trim())
-        .filter(|a| !a.is_empty())
+        .filter(|a| crate::dom::has_visible_xml_text(a))
     {
         indented_elem(x, "dc:creator", &[], author);
     }
-    if !meta.abstract_text.trim().is_empty() {
+    if crate::dom::has_visible_xml_text(&meta.abstract_text) {
         indented_elem(x, "dc:description", &[], meta.abstract_text.trim());
     }
     if let Some(d) = iso_date {
@@ -93,7 +93,7 @@ fn write_opf_metadata(x: &mut XmlBuilder, meta: &PaperMeta, include_cover: bool)
         .primary_category
         .as_deref()
         .map(str::trim)
-        .filter(|c| !c.is_empty())
+        .filter(|c| crate::dom::has_visible_xml_text(c))
     {
         indented_elem(x, "dc:subject", &[], cat);
     }
@@ -101,7 +101,10 @@ fn write_opf_metadata(x: &mut XmlBuilder, meta: &PaperMeta, include_cover: bool)
     indented_empty(
         x,
         "meta",
-        &[("name", "generator"), ("content", "arxiv2pb 0.2.0")],
+        &[
+            ("name", "generator"),
+            ("content", concat!("arxiv2pb ", env!("CARGO_PKG_VERSION"))),
+        ],
     );
     if include_cover {
         indented_empty(x, "meta", &[("name", "cover"), ("content", "cover-img")]);
@@ -185,11 +188,26 @@ fn indented_empty(x: &mut XmlBuilder, tag: &str, attrs: &[(&str, &str)]) {
 fn valid_iso_date(raw: &str) -> Option<&str> {
     let s = raw.trim();
     let b = s.as_bytes();
-    (b.len() >= 10
-        && b[0..4].iter().all(u8::is_ascii_digit)
-        && b[4] == b'-'
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[7] == b'-'
-        && b[8..10].iter().all(u8::is_ascii_digit))
-    .then(|| &s[..10])
+    let tail_ok = b.len() == 10 || (b.len() > 10 && b[10] == b'T');
+    if !tail_ok
+        || !b[0..4].iter().all(u8::is_ascii_digit)
+        || b[4] != b'-'
+        || !b[5..7].iter().all(u8::is_ascii_digit)
+        || b[7] != b'-'
+        || !b[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year: u32 = s[0..4].parse().ok()?;
+    let month: u32 = s[5..7].parse().ok()?;
+    let day: u32 = s[8..10].parse().ok()?;
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (year >= 1 && (1..=max_day).contains(&day)).then(|| &s[..10])
 }

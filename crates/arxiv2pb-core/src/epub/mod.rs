@@ -187,7 +187,8 @@ pub fn convert_html_to_epub<W: Write + Seek>(
     stats.cover_ms = t_cover.elapsed().as_millis() as u32;
 
     let t_figs = std::time::Instant::now();
-    process_inline_svgs(&mut dom, article, options, &mut archive, &mut stats)?;
+    // Run external figure resolution BEFORE inline SVG rasterization so untrusted
+    // `<img src="images/...">` paths are fetched/blocked rather than mistaken for generated SVGs.
     process_external_figures(
         &mut dom,
         article,
@@ -197,6 +198,7 @@ pub fn convert_html_to_epub<W: Write + Seek>(
         &mut archive,
         &mut stats,
     )?;
+    process_inline_svgs(&mut dom, article, options, &mut archive, &mut stats)?;
     stats.figures_ms = t_figs.elapsed().as_millis() as u32;
 
     let t_math = std::time::Instant::now();

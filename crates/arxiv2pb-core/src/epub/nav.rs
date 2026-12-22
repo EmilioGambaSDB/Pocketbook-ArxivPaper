@@ -1,6 +1,6 @@
 //! EPUB 3.3 navigation documents (`nav.xhtml` and legacy `toc.ncx`).
 
-use crate::dom::XmlBuilder;
+use crate::dom::{XmlBuilder, has_visible_xml_text};
 use crate::model::PaperMeta;
 use crate::passes::ChapterXhtml;
 
@@ -38,6 +38,11 @@ pub(crate) fn build_nav_xhtml(chapters: &[ChapterXhtml]) -> String {
 pub(crate) fn build_toc_ncx(meta: &PaperMeta, chapters: &[ChapterXhtml]) -> String {
     let mut x = XmlBuilder::with_capacity(2048);
     let uid = format!("arxiv:{}", meta.arxiv_id.as_str());
+    let doc_title = if has_visible_xml_text(&meta.title) {
+        meta.title.as_str()
+    } else {
+        meta.arxiv_id.as_str()
+    };
     x.raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     x.open(
         "ncx",
@@ -60,7 +65,7 @@ pub(crate) fn build_toc_ncx(meta: &PaperMeta, chapters: &[ChapterXhtml]) -> Stri
     }
     x.close("head").raw("\n");
     x.open("docTitle", &[])
-        .elem("text", &[], &meta.title)
+        .elem("text", &[], doc_title)
         .close("docTitle")
         .raw("\n");
     x.open("navMap", &[]).raw("\n");
@@ -81,9 +86,9 @@ pub(crate) fn build_toc_ncx(meta: &PaperMeta, chapters: &[ChapterXhtml]) -> Stri
 }
 
 fn chapter_label(ch: &ChapterXhtml) -> &str {
-    if ch.title.trim().is_empty() {
-        "Section"
-    } else {
+    if has_visible_xml_text(&ch.title) {
         ch.title.as_str()
+    } else {
+        "Section"
     }
 }

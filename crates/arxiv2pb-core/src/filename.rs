@@ -41,6 +41,7 @@ impl SafeFilename {
             .trim_start_matches('.')
             .chars()
             .filter(char::is_ascii_alphanumeric)
+            .take(16)
             .collect();
         let clean_ext = if clean_ext.is_empty() {
             "epub"
@@ -66,7 +67,10 @@ fn sanitize_stem(raw: &str) -> String {
     let mut filtered = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if ch.is_ascii() {
-            if ch.is_ascii_alphanumeric() || matches!(ch, ' ' | '.' | ',' | '(' | ')' | '-' | '_') {
+            if ch.is_ascii_whitespace() {
+                filtered.push(' ');
+            } else if ch.is_ascii_alphanumeric() || matches!(ch, '.' | ',' | '(' | ')' | '-' | '_')
+            {
                 filtered.push(ch);
             }
         } else {
@@ -74,9 +78,15 @@ fn sanitize_stem(raw: &str) -> String {
         }
     }
 
-    let mut collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
-    while collapsed.contains("..") {
-        collapsed = collapsed.replace("..", ".");
+    let joined = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut collapsed = String::with_capacity(joined.len());
+    let mut prev_dot = false;
+    for ch in joined.chars() {
+        if ch == '.' && prev_dot {
+            continue;
+        }
+        prev_dot = ch == '.';
+        collapsed.push(ch);
     }
     let truncated: String = collapsed.chars().take(MAX_STEM_LEN).collect();
     truncated
@@ -85,11 +95,16 @@ fn sanitize_stem(raw: &str) -> String {
 }
 
 fn is_reserved_stem(stem: &str) -> bool {
-    let up = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
+    let up = stem
+        .split('.')
+        .next()
+        .unwrap_or(stem)
+        .trim_end()
+        .to_ascii_uppercase();
     matches!(up.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (up.len() == 4
             && (up.starts_with("COM") || up.starts_with("LPT"))
-            && matches!(up.as_bytes()[3], b'1'..=b'9'))
+            && up.as_bytes()[3].is_ascii_digit())
 }
 
 const fn transliterate_non_ascii(ch: char) -> &'static str {

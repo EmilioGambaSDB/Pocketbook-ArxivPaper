@@ -24,6 +24,12 @@ pub fn encode_figure(
     color: FigureColor,
     max_width: u32,
 ) -> Result<EncodedImage, RasterError> {
+    if max_width == 0 {
+        return Err(RasterError::InvalidDimensions {
+            width: 0,
+            height: 0,
+        });
+    }
     if is_svg_hint || looks_like_svg(raw_bytes) {
         let pixmap = render_svg_to_pixmap(raw_bytes, None, max_width)?;
         let bytes = match color {
@@ -76,9 +82,9 @@ fn decode_bounded_raster(raw_bytes: &[u8]) -> Result<DynamicImage, RasterError> 
 
     let mut reader = open_image_reader(raw_bytes)?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(128 * 1024 * 1024);
+    limits.max_image_width = Some(super::MAX_IMAGE_DIM);
+    limits.max_image_height = Some(super::MAX_IMAGE_DIM);
+    limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
     reader
         .decode()
@@ -90,33 +96,18 @@ fn dynamic_to_gray_downsampled(img: DynamicImage, max_width: u32) -> GrayImage {
         DynamicImage::ImageLuma8(g) => g,
         DynamicImage::ImageLumaA8(ga) => {
             let mut out = GrayImage::new(ga.width(), ga.height());
-            convert_row_to_luma(
-                ga.as_raw(),
-                png::ColorType::GrayscaleAlpha,
-                ga.as_raw().len(),
-                out.as_mut(),
-            );
+            convert_row_to_luma(ga.as_raw(), png::ColorType::GrayscaleAlpha, out.as_mut());
             out
         }
         DynamicImage::ImageRgb8(rgb) => {
             let mut out = GrayImage::new(rgb.width(), rgb.height());
-            convert_row_to_luma(
-                rgb.as_raw(),
-                png::ColorType::Rgb,
-                rgb.as_raw().len(),
-                out.as_mut(),
-            );
+            convert_row_to_luma(rgb.as_raw(), png::ColorType::Rgb, out.as_mut());
             out
         }
         other => {
             let rgba = other.into_rgba8();
             let mut out = GrayImage::new(rgba.width(), rgba.height());
-            convert_row_to_luma(
-                rgba.as_raw(),
-                png::ColorType::Rgba,
-                rgba.as_raw().len(),
-                out.as_mut(),
-            );
+            convert_row_to_luma(rgba.as_raw(), png::ColorType::Rgba, out.as_mut());
             out
         }
     };

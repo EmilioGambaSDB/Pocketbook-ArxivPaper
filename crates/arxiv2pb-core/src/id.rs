@@ -111,28 +111,35 @@ fn parse_url_candidate(s: &str) -> Option<ArxivId> {
             let after = ["abs/", "pdf/", "html/", "format/", "src/"]
                 .into_iter()
                 .find_map(|p| path.strip_prefix(p))?;
-            parse_bare_id(
-                after
-                    .strip_suffix(".pdf")
-                    .unwrap_or(after)
-                    .trim_end_matches('/'),
-            )
+            parse_bare_id(strip_pdf_and_slash(after))
         }
         "alphaxiv.org" | "www.alphaxiv.org" => {
-            let tail = path.split_once('/').map_or(path, |(_, t)| t);
-            parse_bare_id(
-                tail.strip_suffix(".pdf")
-                    .unwrap_or(tail)
-                    .trim_end_matches('/'),
-            )
+            let trimmed = strip_pdf_and_slash(path);
+            parse_bare_id(trimmed).or_else(|| {
+                let (_, tail) = trimmed.split_once('/')?;
+                parse_bare_id(tail)
+            })
         }
         "doi.org" | "dx.doi.org" => parse_doi_candidate(path),
         _ => None,
     }
 }
 
+fn strip_pdf_and_slash(raw: &str) -> &str {
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.len() >= 4
+        && trimmed.is_char_boundary(trimmed.len() - 4)
+        && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".pdf")
+    {
+        &trimmed[..trimmed.len() - 4]
+    } else {
+        trimmed
+    }
+}
+
 fn parse_doi_candidate(s: &str) -> Option<ArxivId> {
-    let no_doi = strip_ascii_prefix_ci(s, "doi:").map_or(s, str::trim_start);
+    let no_frag = s.split(['?', '#']).next().unwrap_or(s);
+    let no_doi = strip_ascii_prefix_ci(no_frag, "doi:").map_or(no_frag, str::trim_start);
     let after = strip_ascii_prefix_ci(no_doi, "10.48550/arxiv.")?;
     parse_bare_id(after.trim_end_matches('/'))
 }
@@ -140,9 +147,17 @@ fn parse_doi_candidate(s: &str) -> Option<ArxivId> {
 fn parse_prefixed_candidate(s: &str) -> Option<ArxivId> {
     let after = strip_ascii_prefix_ci(s, "arxiv:")?.trim_start();
     // Allow optional trailing subject classification like `arXiv:2401.12345 [cs.CL]`.
-    let candidate = match after.split_once(' ') {
-        Some((head, tail)) if tail.trim().starts_with('[') && tail.trim().ends_with(']') => head,
-        Some(_) => return None,
+    let candidate = match after.split_once(|c: char| c.is_ascii_whitespace()) {
+        Some((head, tail)) => {
+            let cat = tail.trim();
+            let inner = cat.strip_prefix('[').and_then(|t| t.strip_suffix(']'))?;
+            if inner.is_empty()
+                || inner.contains(|c: char| c.is_whitespace() || matches!(c, '[' | ']'))
+            {
+                return None;
+            }
+            head
+        }
         None => after,
     };
     parse_bare_id(candidate)
@@ -160,13 +175,10 @@ fn parse_version_suffix(s: &str) -> Result<Option<u32>, ()> {
         return Ok(None);
     }
     let digits = s.strip_prefix('v').ok_or(())?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(());
     }
     let v: u32 = digits.parse().map_err(|_| ())?;
-    if v == 0 {
-        return Err(());
-    }
     Ok(Some(v))
 }
 

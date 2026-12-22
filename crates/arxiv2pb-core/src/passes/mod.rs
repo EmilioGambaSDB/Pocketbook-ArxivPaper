@@ -10,6 +10,8 @@ pub mod footnotes;
 pub mod latexml_media;
 pub mod nesting;
 pub mod sanitize;
+mod sanitize_foreign;
+pub mod structure;
 
 use crate::dom::{Dom, NodeId};
 use crate::model::{HtmlSource, PaperMeta};
@@ -23,14 +25,14 @@ pub type TreePass = fn(&mut Dom, NodeId);
 /// Ordered structural passes run on the sanitized `<article>` before chapter splitting.
 pub const PRE_SPLIT_PASSES: &[TreePass] = &[
     equations::flatten_equation_tables,
+    structure::cleanup_structural_validity,
     nesting::fix_block_nesting,
-    nesting::cleanup_structural_validity,
 ];
 
 /// Ordered structural repair passes run on each chapter after footnote relocation.
 pub const POST_FOOTNOTE_PASSES: &[TreePass] = &[
+    structure::cleanup_structural_validity,
     nesting::fix_block_nesting,
-    nesting::cleanup_structural_validity,
 ];
 
 /// Runs the full declarative transform pipeline on `article` and serializes each chapter to XHTML 5.
@@ -49,10 +51,8 @@ pub fn transform_and_serialize(
     footnotes::move_footnotes(dom, &mut chapters);
 
     for ch in &chapters {
-        for &node in &ch.nodes {
-            for pass in POST_FOOTNOTE_PASSES {
-                pass(dom, node);
-            }
+        for pass in POST_FOOTNOTE_PASSES {
+            pass(dom, ch.root);
         }
     }
 
