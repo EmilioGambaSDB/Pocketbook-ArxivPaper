@@ -4,7 +4,9 @@
 
 mod cli;
 mod commands;
+mod dotenv;
 mod envfile;
+mod output;
 mod zotero_cmd;
 
 use std::path::Path;
@@ -32,7 +34,13 @@ fn main() -> ExitCode {
         .with_target(false)
         .init();
 
-    let env = EnvMap::load_dotenv(Path::new(".env"));
+    let env = match EnvMap::load_dotenv(Path::new(".env")) {
+        Ok(env) => env,
+        Err(cfg_err) => {
+            error!("{cfg_err}");
+            return ExitCode::from(2);
+        }
+    };
     let outcome = match &cli.command {
         Command::Convert { papers, send, opts } => cmd_convert(&env, papers, *send, opts),
         Command::Send { files } => cmd_send(&env, files),

@@ -50,7 +50,7 @@ pub(crate) struct ConvertArgs {
     pub(crate) math_format: CliMathFormat,
 
     /// Shortcut for `--math-format mathml`.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "math_format")]
     pub(crate) mathml: bool,
 
     /// Keep figures in full colour instead of converting to e-ink grayscale.
@@ -119,11 +119,11 @@ pub(crate) enum Command {
     /// Convert, send, and re-tag papers from your Zotero inbox.
     ZoteroSync {
         /// Only query and print the number of pending Zotero inbox items.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["dry_run", "no_send"])]
         check_only: bool,
 
         /// List pending Zotero items without converting, sending, or re-tagging.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_send")]
         dry_run: bool,
 
         /// Convert and re-tag Zotero items without e-mailing them.

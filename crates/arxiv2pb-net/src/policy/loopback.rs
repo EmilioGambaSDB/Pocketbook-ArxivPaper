@@ -16,10 +16,11 @@ pub(super) fn parse_loopback_url(
     raw: &str,
     allowed_port: u16,
 ) -> Result<AllowlistedUrl, PolicyError> {
-    let url = Url::parse(raw.trim()).map_err(|e| PolicyError::InvalidUrl {
-        url: raw.to_owned(),
+    let mut url = Url::parse(raw.trim()).map_err(|e| PolicyError::InvalidUrl {
+        url: super::url::redact_url_userinfo(raw),
         reason: e.to_string(),
     })?;
+    url.set_fragment(None);
     if url.scheme() != "http" {
         return Err(PolicyError::ForbiddenScheme {
             scheme: url.scheme().to_owned(),
@@ -52,15 +53,17 @@ impl Resolver for LoopbackOnlyResolver {
         _config: &Config,
         _timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        if uri.host() != Some("127.0.0.1") {
-            return Err(ureq::Error::HostNotFound);
-        }
-        let port = uri.port_u16().unwrap_or(80);
-        if port != self.allowed_port {
-            return Err(ureq::Error::HostNotFound);
+        if uri.host() != Some("127.0.0.1") || uri.port_u16().unwrap_or(80) != self.allowed_port {
+            let err = PolicyError::HostNotAllowed {
+                host: uri.host().unwrap_or("").to_owned(),
+            };
+            return Err(ureq::Error::Other(Box::new(err)));
         }
         let mut out = self.empty();
-        out.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+        out.push(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            self.allowed_port,
+        ));
         Ok(out)
     }
 }
@@ -68,6 +71,7 @@ impl Resolver for LoopbackOnlyResolver {
 pub(super) fn build_loopback_agent(allowed_port: u16) -> Agent {
     let config = Config::builder()
         .https_only(false)
+        .proxy(None)
         .http_status_as_error(false)
         .max_redirects(0)
         .max_redirects_will_error(false)

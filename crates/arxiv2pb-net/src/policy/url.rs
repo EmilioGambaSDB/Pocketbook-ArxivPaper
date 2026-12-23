@@ -11,8 +11,11 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::NextTimeout;
 use url::{Host, Url};
 
-pub const USER_AGENT: &str =
-    "arxiv2pb/0.2.0 (+https://github.com/EmilioGambaSDB/Pocketbook-ArxivPaper)";
+pub const USER_AGENT: &str = concat!(
+    "arxiv2pb/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/EmilioGambaSDB/Pocketbook-ArxivPaper)"
+);
 
 /// Exact domain allowlist for all production outbound HTTP requests.
 pub const ALLOWED_HOSTS: &[&str] = &[
@@ -80,10 +83,11 @@ impl AllowlistedUrl {
     /// Parses and validates a URL against the strict production allowlist (HTTPS, port 443,
     /// no userinfo, exact domain match in [`ALLOWED_HOSTS`], no raw IP literals).
     pub fn parse(raw: &str) -> Result<Self, PolicyError> {
-        let url = Url::parse(raw.trim()).map_err(|e| PolicyError::InvalidUrl {
-            url: raw.to_owned(),
+        let mut url = Url::parse(raw.trim()).map_err(|e| PolicyError::InvalidUrl {
+            url: redact_url_userinfo(raw),
             reason: e.to_string(),
         })?;
+        url.set_fragment(None);
         if url.scheme() != "https" {
             return Err(PolicyError::ForbiddenScheme {
                 scheme: url.scheme().to_owned(),
@@ -129,10 +133,35 @@ impl AllowlistedUrl {
     }
 }
 
+pub(super) fn redact_url_userinfo(raw: &str) -> String {
+    match raw.find("://") {
+        Some(pos) => {
+            let after = &raw[pos + 3..];
+            let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+            if let Some(at) = after[..end].rfind('@') {
+                format!("{}***@{}", &raw[..pos + 3], &after[at + 1..])
+            } else {
+                raw.to_owned()
+            }
+        }
+        None => raw.to_owned(),
+    }
+}
+
+pub(super) fn join_redirect(current: &AllowlistedUrl, loc: &str) -> Result<String, PolicyError> {
+    current
+        .url()
+        .join(loc.trim())
+        .map(|u| u.to_string())
+        .map_err(|e| PolicyError::InvalidUrl {
+            url: redact_url_userinfo(loc),
+            reason: e.to_string(),
+        })
+}
+
 /// Returns true ONLY for globally routable unicast IP addresses.
-/// Rejects loopback, RFC 1918 private, RFC 6598 CGNAT, link-local / cloud metadata (`169.254/16`),
-/// IPv6 ULA (`fc00::/7`), link-local (`fe80::/10`), multicast, documentation, unspecified, and
-/// IPv4-mapped IPv6 addresses pointing to non-global IPv4 ranges.
+/// Rejects loopback, RFC 1918, CGNAT, link-local/metadata, 6to4 relay (`192.88.99/24`),
+/// and non-global IPv6 prefixes (NAT64, Teredo, 6to4, IPv4-compatible, ULA, docs, etc.).
 #[must_use]
 pub fn is_global_ip(ip: IpAddr) -> bool {
     match ip {
@@ -152,6 +181,7 @@ const fn is_global_v4(v4: Ipv4Addr) -> bool {
         || a == 127
         || (a == 169 && b == 254)
         || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 88 && c == 99)
         || (a == 198 && (b == 18 || b == 19))
         || a >= 224;
     !(is_private || is_cgnat || is_doc || is_special)
@@ -161,15 +191,19 @@ fn is_global_v6(v6: Ipv6Addr) -> bool {
     if let Some(v4) = v6.to_ipv4_mapped() {
         return is_global_v4(v4);
     }
-    if v6.is_unspecified() || v6.is_loopback() || v6.is_multicast() {
+    let segs = v6.segments();
+    // Allow strictly IANA Global Unicast (2000::/3), excluding special-purpose allocations.
+    if (segs[0] & 0xe000) != 0x2000 {
         return false;
     }
-    let segs = v6.segments();
-    let is_ula = (segs[0] & 0xfe00) == 0xfc00;
-    let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
-    let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+    let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+    let is_bmwg = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0x0000;
+    let is_orchid = segs[0] == 0x2001 && (segs[1] & 0xfff0) == 0x0010;
+    let is_orchid2 = segs[0] == 0x2001 && (segs[1] & 0xfff0) == 0x0020;
     let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
-    !(is_ula || is_link_local || is_site_local || is_doc)
+    let is_6to4 = segs[0] == 0x2002;
+    let is_doc2 = segs[0] == 0x3fff && (segs[1] & 0xf000) == 0x0000;
+    !(is_teredo || is_bmwg || is_orchid || is_orchid2 || is_doc || is_6to4 || is_doc2)
 }
 
 /// Custom `ureq` DNS resolver rejecting any non-global IP BEFORE TCP connect.
@@ -190,7 +224,10 @@ impl Resolver for GlobalIpResolver {
         for &addr in &resolved {
             if !is_global_ip(addr.ip()) {
                 warn!(ip = %addr.ip(), host = ?uri.host(), "blocked non-global DNS resolution");
-                return Err(ureq::Error::HostNotFound);
+                let err = PolicyError::HostNotAllowed {
+                    host: addr.ip().to_string(),
+                };
+                return Err(ureq::Error::Other(Box::new(err)));
             }
             allowed.push(addr);
         }

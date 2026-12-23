@@ -17,7 +17,9 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::unversioned::transport::DefaultConnector;
 
 pub use self::response::HttpResponse;
-use self::response::{backoff_delay, is_sensitive_header, read_bounded_response, retry_delay};
+use self::response::{
+    backoff_delay, is_sensitive_header, map_ureq_err, read_bounded_response, retry_delay,
+};
 use self::url::GlobalIpResolver;
 pub use self::url::{
     ALLOWED_HOSTS, AllowlistedUrl, NetError, PolicyError, USER_AGENT, is_global_ip,
@@ -61,6 +63,7 @@ impl SafeHttpClient {
             .build();
         let config = Config::builder()
             .https_only(true)
+            .proxy(None)
             .http_status_as_error(false)
             .max_redirects(0)
             .max_redirects_will_error(false)
@@ -109,7 +112,7 @@ impl SafeHttpClient {
         self.execute_with_retry("GET", url, headers, None, max_bytes)
     }
 
-    /// Executes an HTTP PATCH with JSON payload, retry on `429/502/503/504`, and bounded response.
+    /// Executes an HTTP PATCH with JSON payload, retry only on `429`, and bounded response.
     pub fn patch_json_bounded(
         &self,
         url: &AllowlistedUrl,
@@ -128,10 +131,14 @@ impl SafeHttpClient {
         json_body: Option<&[u8]>,
         max_bytes: usize,
     ) -> Result<HttpResponse, NetError> {
-        let mut last_err: Option<NetError> = None;
+        let is_idempotent = method == "GET";
         for attempt in 0..3u32 {
             match self.follow_redirects(method, initial_url, headers, json_body, max_bytes) {
-                Ok(resp) if matches!(resp.status, 429 | 502 | 503 | 504) && attempt < 2 => {
+                Ok(resp)
+                    if attempt < 2
+                        && (resp.status == 429
+                            || (is_idempotent && matches!(resp.status, 502..=504))) =>
+                {
                     let wait = retry_delay(&resp, attempt, self.is_loopback());
                     debug!(status = resp.status, attempt, ?wait, url = %resp.final_url, "retrying transient HTTP status");
                     std::thread::sleep(wait);
@@ -142,16 +149,15 @@ impl SafeHttpClient {
                     | NetError::TooManyRedirects
                     | NetError::ResponseTooLarge { .. }),
                 ) => return Err(e),
-                Err(e) if attempt < 2 => {
+                Err(e) if is_idempotent && attempt < 2 => {
                     let wait = backoff_delay(attempt, self.is_loopback());
                     debug!(attempt, ?wait, err = %e, "retrying transient transport error");
-                    last_err = Some(e);
                     std::thread::sleep(wait);
                 }
                 Err(e) => return Err(e),
             }
         }
-        Err(last_err.unwrap_or_else(|| NetError::Http("request retries exhausted".to_owned())))
+        Err(NetError::Http("request retries exhausted".to_owned()))
     }
 
     fn follow_redirects(
@@ -163,12 +169,16 @@ impl SafeHttpClient {
         max_bytes: usize,
     ) -> Result<HttpResponse, NetError> {
         let mut current = initial_url.clone();
-        let initial_host = current.url().host_str().unwrap_or("").to_owned();
+        let initial_origin = initial_url.url().origin();
+        let mut include_sensitive = true;
+        let mut cur_method = method;
+        let mut cur_body = json_body;
 
         for hop in 0..=Limits::MAX_REDIRECTS {
-            let same_host = current.url().host_str().unwrap_or("") == initial_host;
-            let resp = self.send_single(method, &current, headers, same_host, json_body)?;
-            if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            let resp =
+                self.send_single(cur_method, &current, headers, include_sensitive, cur_body)?;
+            let status = resp.status().as_u16();
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
                 return read_bounded_response(resp, current.as_str(), max_bytes);
             }
             if hop >= Limits::MAX_REDIRECTS {
@@ -177,14 +187,22 @@ impl SafeHttpClient {
             let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
                 return read_bounded_response(resp, current.as_str(), max_bytes);
             };
-            let joined = current
-                .url()
-                .join(loc.trim())
-                .map_err(|e| PolicyError::InvalidUrl {
-                    url: loc.to_owned(),
-                    reason: e.to_string(),
-                })?;
-            current = self.parse_url(joined.as_str())?;
+            let joined = url::join_redirect(&current, loc)?;
+            let next = self.parse_url(&joined)?;
+            let same_origin = next.url().origin() == initial_origin;
+            if cur_method != "GET" && !same_origin {
+                return Err(NetError::Policy(PolicyError::HostNotAllowed {
+                    host: next.url().host_str().unwrap_or("").to_owned(),
+                }));
+            }
+            // Monotonic latch prevents A -> B -> A redirects from re-attaching credentials.
+            include_sensitive &= same_origin;
+            if cur_method != "GET" && matches!(status, 301..=303) {
+                cur_method = "GET";
+                cur_body = None;
+                include_sensitive = false;
+            }
+            current = next;
         }
         Err(NetError::TooManyRedirects)
     }
@@ -201,7 +219,7 @@ impl SafeHttpClient {
             .iter()
             .copied()
             .filter(|(k, _)| include_sensitive || !is_sensitive_header(k));
-        if method == "PATCH" {
+        let res = if method == "PATCH" {
             let mut req = self
                 .agent
                 .patch(url.as_str())
@@ -210,14 +228,14 @@ impl SafeHttpClient {
                 req = req.header(k, v);
             }
             req.send(json_body.unwrap_or(&[]))
-                .map_err(|e| NetError::Http(e.to_string()))
         } else {
             let mut req = self.agent.get(url.as_str());
             for (k, v) in filtered {
                 req = req.header(k, v);
             }
-            req.call().map_err(|e| NetError::Http(e.to_string()))
-        }
+            req.call()
+        };
+        res.map_err(map_ureq_err)
     }
 
     const fn is_loopback(&self) -> bool {

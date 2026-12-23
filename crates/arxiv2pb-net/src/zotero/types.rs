@@ -90,23 +90,16 @@ pub(super) struct PatchTagsBody<'a> {
     pub(super) tags: &'a [ZoteroTag],
 }
 
-pub(super) fn extract_tags(data: &Value) -> Vec<ZoteroTag> {
-    data.get("tags")
-        .and_then(|v| serde_json::from_value::<Vec<ZoteroTag>>(v.clone()).ok())
-        .unwrap_or_default()
+pub(super) fn extract_tags(data: &Value) -> Result<Vec<ZoteroTag>, crate::policy::NetError> {
+    match data.get("tags") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(v) => Vec::<ZoteroTag>::deserialize(v)
+            .map_err(|e| crate::policy::NetError::Parse(format!("malformed Zotero tags: {e}"))),
+    }
 }
 
 pub(super) fn extract_arxiv_id_from_zotero_data(data: &Value) -> Option<ArxivId> {
-    const FIELDS: &[&str] = &[
-        "archiveID",
-        "url",
-        "DOI",
-        "extra",
-        "publicationTitle",
-        "repository",
-        "number",
-        "attachmentURL",
-    ];
+    const FIELDS: &[&str] = &["archiveID", "url", "DOI", "extra"];
     FIELDS
         .iter()
         .filter_map(|field| data.get(*field).and_then(Value::as_str))
@@ -119,4 +112,37 @@ pub(super) fn encode_seg(raw: &str) -> String {
 
 pub(super) fn encode_query(raw: &str) -> String {
     utf8_percent_encode(raw, QUERY_ENCODE_SET).to_string()
+}
+
+pub(super) fn encode_tag_value(tag: &str) -> String {
+    let escaped = if let Some(rest) = tag.strip_prefix('-') {
+        format!("\\-{rest}")
+    } else {
+        tag.to_owned()
+    };
+    encode_query(&escaped)
+}
+
+pub(super) fn parse_total_results(resp: &crate::policy::HttpResponse) -> Option<usize> {
+    resp.header("total-results")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+}
+
+pub(super) fn build_next_tags(
+    current: &[ZoteroTag],
+    inbox_tag: &str,
+    target_tag: &str,
+) -> Vec<ZoteroTag> {
+    let mut next: Vec<ZoteroTag> = current
+        .iter()
+        .filter(|t| t.tag != inbox_tag)
+        .cloned()
+        .collect();
+    if !next.iter().any(|t| t.tag == target_tag) {
+        next.push(ZoteroTag {
+            tag: target_tag.to_owned(),
+            tag_type: None,
+        });
+    }
+    next
 }

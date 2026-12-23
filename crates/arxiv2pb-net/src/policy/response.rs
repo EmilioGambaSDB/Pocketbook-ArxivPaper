@@ -3,7 +3,7 @@
 use std::io::Read as _;
 use std::time::Duration;
 
-use super::url::NetError;
+use super::url::{NetError, PolicyError};
 
 /// Bounded HTTP response returned by [`super::SafeHttpClient`].
 #[derive(Debug, Clone)]
@@ -26,7 +26,11 @@ impl HttpResponse {
 }
 
 pub(super) fn is_sensitive_header(name: &str) -> bool {
-    name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("zotero-api-key")
+    name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+        || name.eq_ignore_ascii_case("cookie")
+        || name.eq_ignore_ascii_case("zotero-api-key")
+        || name.eq_ignore_ascii_case("if-unmodified-since-version")
 }
 
 pub(super) fn backoff_delay(attempt: u32, is_loopback: bool) -> Duration {
@@ -72,14 +76,20 @@ pub(super) fn read_bounded_response(
         .iter()
         .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
         .collect();
+    let mut reader = resp.into_body().into_reader();
     let mut body = Vec::new();
-    resp.into_body()
-        .into_reader()
-        .take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut body)
-        .map_err(|e| NetError::Http(e.to_string()))?;
-    if body.len() > max_bytes {
-        return Err(NetError::ResponseTooLarge { limit: max_bytes });
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| NetError::Http(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        if body.len().saturating_add(n) > max_bytes {
+            return Err(NetError::ResponseTooLarge { limit: max_bytes });
+        }
+        body.extend_from_slice(&buf[..n]);
     }
     Ok(HttpResponse {
         status,
@@ -88,4 +98,14 @@ pub(super) fn read_bounded_response(
         headers,
         body,
     })
+}
+
+pub(super) fn map_ureq_err(err: ureq::Error) -> NetError {
+    if let ureq::Error::Other(boxed) = err {
+        return match boxed.downcast::<PolicyError>() {
+            Ok(pe) => NetError::Policy(*pe),
+            Err(other) => NetError::Http(other.to_string()),
+        };
+    }
+    NetError::Http(err.to_string())
 }

@@ -63,31 +63,82 @@ pub fn send_files_loopback_plaintext_for_test(
     send_via_transport(&mailer, paths, cfg)
 }
 
+fn check_non_symlink_regular(path: &Path) -> Result<fs::Metadata, NetError> {
+    let lmeta = fs::symlink_metadata(path)
+        .map_err(|e| NetError::InvalidAttachment(format!("{}: {e}", path.display())))?;
+    if lmeta.file_type().is_symlink() {
+        return Err(NetError::InvalidAttachment(format!(
+            "{} is a symlink (rejected)",
+            path.display()
+        )));
+    }
+    if !lmeta.is_file() {
+        return Err(NetError::InvalidAttachment(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    Ok(lmeta)
+}
+
+fn check_size(path: &Path, len: u64) -> Result<(), NetError> {
+    if len > Limits::MAX_SMTP_ATTACHMENT_BYTES as u64 {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("attachment")
+            .to_owned();
+        return Err(NetError::AttachmentTooLarge {
+            name,
+            actual: len,
+            limit: Limits::MAX_SMTP_ATTACHMENT_BYTES,
+        });
+    }
+    Ok(())
+}
+
 fn validate_attachments(paths: &[PathBuf]) -> Result<(), NetError> {
     for path in paths {
-        let meta = fs::metadata(path)
-            .map_err(|e| NetError::InvalidAttachment(format!("{}: {e}", path.display())))?;
-        if !meta.is_file() {
+        let meta = check_non_symlink_regular(path)?;
+        check_size(path, meta.len())?;
+    }
+    Ok(())
+}
+
+fn read_attachment_bounded(path: &Path) -> Result<Vec<u8>, NetError> {
+    use std::io::Read as _;
+    let lmeta = check_non_symlink_regular(path)?;
+    check_size(path, lmeta.len())?;
+    let mut file = fs::File::open(path)?;
+    let fmeta = file.metadata()?;
+    if !fmeta.is_file() {
+        return Err(NetError::InvalidAttachment(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if lmeta.dev() != fmeta.dev() || lmeta.ino() != fmeta.ino() {
             return Err(NetError::InvalidAttachment(format!(
-                "{} is not a regular file",
+                "{} changed during open (TOCTOU rejected)",
                 path.display()
             )));
         }
-        let len = meta.len();
-        if len > Limits::MAX_SMTP_ATTACHMENT_BYTES as u64 {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("attachment")
-                .to_owned();
-            return Err(NetError::AttachmentTooLarge {
-                name,
-                actual: len,
-                limit: Limits::MAX_SMTP_ATTACHMENT_BYTES,
-            });
-        }
     }
-    Ok(())
+    check_size(path, fmeta.len())?;
+    let mut out = Vec::with_capacity((fmeta.len() as usize).min(Limits::MAX_SMTP_ATTACHMENT_BYTES));
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        check_size(path, out.len().saturating_add(n) as u64)?;
+        out.extend_from_slice(&buf[..n]);
+    }
+    Ok(out)
 }
 
 fn send_via_transport(
@@ -127,7 +178,7 @@ fn build_message(from: &Mailbox, to: &Mailbox, path: &Path) -> Result<Message, N
         .and_then(|s| s.to_str())
         .unwrap_or(&filename)
         .to_owned();
-    let bytes = fs::read(path)?;
+    let bytes = read_attachment_bounded(path)?;
 
     let mime_str = match path
         .extension()

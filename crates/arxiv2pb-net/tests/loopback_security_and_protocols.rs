@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 
 use arxiv2pb_net::policy::{AllowlistedUrl, is_global_ip};
 
@@ -37,27 +37,41 @@ fn production_allowlist_and_global_ip_reject_ssrf_vectors_review_focus_4() {
             "expected AllowlistedUrl::parse to allow {raw:?}"
         );
     }
+}
 
-    let non_global_ips: [IpAddr; 11] = [
-        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
-        IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
-        IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)),
-        IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
-        IpAddr::V6(Ipv6Addr::LOCALHOST),
-        IpAddr::V6("fc00::1".parse().unwrap()),
-        IpAddr::V6("fe80::1".parse().unwrap()),
-        IpAddr::V6("::ffff:169.254.169.254".parse().unwrap()),
+#[test]
+fn global_ip_rejects_v4_and_v6_special_ranges() {
+    let non_global_ips = [
+        "0.0.0.0",
+        "10.0.0.1",
+        "100.64.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "172.16.0.1",
+        "192.88.99.1",
+        "192.168.1.1",
+        "::1",
+        "::127.0.0.1",
+        "::ffff:0:0:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "64:ff9b::169.254.169.254",
+        "64:ff9b:1::1",
+        "100::1",
+        "2001::1",
+        "2001:2::1",
+        "2001:10::1",
+        "2001:20::1",
+        "2001:db8::1",
+        "2002:7f00:1::",
+        "3fff::1",
+        "5f00::1",
+        "fc00::1",
+        "fe80::1",
     ];
-    for ip in non_global_ips {
-        assert!(
-            !is_global_ip(ip),
-            "expected non-global IP {ip} to be rejected"
-        );
+    for raw in non_global_ips {
+        let ip: IpAddr = raw.parse().unwrap();
+        assert!(!is_global_ip(ip), "expected non-global IP {ip} rejected");
     }
-
     assert!(is_global_ip(IpAddr::V4(Ipv4Addr::new(128, 84, 21, 199))));
     assert!(is_global_ip(IpAddr::V6(
         "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()
@@ -380,7 +394,14 @@ mod loopback_integration {
         let json_hdrs = &[("Content-Type", "application/json")];
         let paged_hdrs = &[("Content-Type", "application/json"), ("Total-Results", "3")];
         if req.target.contains("format=keys") {
-            write_http_response(stream, "200 OK", &[("Total-Results", "3")], b"K1\n");
+            assert!(
+                req.target.contains("itemType=-attachment%20%7C%7C%20note")
+                    && req.target.contains("tag=-sent-to-pocketbook")
+                    && req.target.contains("tag=-pocketbook-failed"),
+                "missing negative filters in Zotero query: {}",
+                req.target
+            );
+            write_http_response(stream, "200 OK", &[("Total-Results", "2")], b"ITEM1\n");
         } else if req.target.contains("start=0") {
             write_http_response(stream, "200 OK", paged_hdrs, PAGE1.as_bytes());
         } else if req.target.contains("start=2") {
@@ -400,6 +421,11 @@ mod loopback_integration {
         ok_cnt: &AtomicUsize,
         fail_cnt: &AtomicUsize,
     ) {
+        let ver_hdr = req
+            .headers
+            .iter()
+            .find(|(k, _)| k == "if-unmodified-since-version")
+            .map(|(_, v)| v.as_str());
         if req.target.ends_with("/items/ITEM1") {
             let body = String::from_utf8_lossy(&req.body);
             assert!(
@@ -407,9 +433,16 @@ mod loopback_integration {
                 "unexpected Zotero PATCH body: {body}"
             );
             if ok_cnt.fetch_add(1, Ordering::SeqCst) == 0 {
+                assert_eq!(ver_hdr, Some("1"));
                 write_http_response(stream, "412 Precondition Failed", &[], b"conflict");
             } else {
-                write_http_response(stream, "204 No Content", &[], b"");
+                assert_eq!(ver_hdr, Some("2"));
+                write_http_response(
+                    stream,
+                    "204 No Content",
+                    &[("Last-Modified-Version", "3")],
+                    b"",
+                );
             }
         } else if req.target.ends_with("/items/ITEM3") {
             fail_cnt.fetch_add(1, Ordering::SeqCst);
@@ -445,7 +478,7 @@ mod loopback_integration {
         let client = SafeHttpClient::new_loopback_for_test(port);
         let inbox = ZoteroInbox::new(&client, cfg);
 
-        assert_eq!(inbox.pending_count().unwrap(), 3);
+        assert_eq!(inbox.pending_count().unwrap(), 2);
         let mut items = inbox.pending().unwrap();
         assert_eq!(
             items.len(),
@@ -462,6 +495,7 @@ mod loopback_integration {
 
         inbox.mark(&mut items[0], true).unwrap();
         assert_eq!(patch_attempts_ok.load(Ordering::SeqCst), 2);
+        assert_eq!(items[0].version, 3);
 
         let err = inbox.mark(&mut items[1], false).unwrap_err();
         assert!(
@@ -469,6 +503,92 @@ mod loopback_integration {
             "got {err:?}"
         );
         assert_eq!(patch_attempts_fail.load(Ordering::SeqCst), 3);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn loopback_zotero_malformed_tags_fail_closed() {
+        let (port, handle) = spawn_http_server(1, |_, stream| {
+            const BAD: &str =
+                r#"[{"key":"BAD1","version":1,"data":{"title":"Corrupt","tags":[{"tag":123}]}}]"#;
+            write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "application/json")],
+                BAD.as_bytes(),
+            );
+        });
+        let cfg = ZoteroConfig {
+            api_key: SecretString::from("k".to_owned()),
+            library_type: LibraryType::Users,
+            library_id: "1".to_owned(),
+            inbox_tag: "to-pocketbook".to_owned(),
+            done_tag: "sent-to-pocketbook".to_owned(),
+            failed_tag: "pocketbook-failed".to_owned(),
+            collection: None,
+            api_base: format!("http://127.0.0.1:{port}"),
+        };
+        let client = SafeHttpClient::new_loopback_for_test(port);
+        let err = ZoteroInbox::new(&client, cfg).pending().unwrap_err();
+        assert!(matches!(err, NetError::Parse(_)), "got {err:?}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn loopback_patch_303_rewrites_to_get_and_503_not_retried() {
+        let patch_503_hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&patch_503_hits);
+        let (port, handle) = spawn_http_server(4, move |req, stream| match req.target.as_str() {
+            "/redir303" => {
+                write_http_response(stream, "303 See Other", &[("Location", "/after303")], b"");
+            }
+            "/after303" => {
+                assert_eq!(req.method, "GET");
+                assert_eq!(req.body, [] as [u8; 0]);
+                assert!(
+                    req.headers
+                        .iter()
+                        .all(|(k, _)| k != "zotero-api-key" && k != "if-unmodified-since-version")
+                );
+                write_http_response(stream, "200 OK", &[], b"rewritten");
+            }
+            "/patch503" => {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                write_http_response(stream, "503 Service Unavailable", &[], b"busy");
+            }
+            "/cross-origin" => write_http_response(
+                stream,
+                "307 Temporary Redirect",
+                &[("Location", "http://127.0.0.1:9999/x")],
+                b"",
+            ),
+            _ => write_http_response(stream, "404 Not Found", &[], b""),
+        });
+        let client = SafeHttpClient::new_loopback_for_test(port);
+        let hdrs = &[
+            ("Zotero-API-Key", "secret"),
+            ("If-Unmodified-Since-Version", "7"),
+        ];
+        let u303 = client
+            .parse_url(&format!("http://127.0.0.1:{port}/redir303"))
+            .unwrap();
+        let resp = client.patch_json_bounded(&u303, hdrs, b"{}", 1024).unwrap();
+        assert_eq!(resp.body, b"rewritten");
+
+        let u503 = client
+            .parse_url(&format!("http://127.0.0.1:{port}/patch503"))
+            .unwrap();
+        let resp503 = client.patch_json_bounded(&u503, hdrs, b"{}", 1024).unwrap();
+        assert_eq!(resp503.status, 503);
+        assert_eq!(patch_503_hits.load(Ordering::SeqCst), 1);
+
+        let ux = client
+            .parse_url(&format!("http://127.0.0.1:{port}/cross-origin"))
+            .unwrap();
+        assert!(matches!(
+            client.patch_json_bounded(&ux, hdrs, b"{}", 1024),
+            Err(NetError::Policy(_))
+        ));
         handle.join().unwrap();
     }
 
@@ -528,8 +648,9 @@ mod loopback_integration {
         };
         assert!(!format!("{cfg:?}").contains("super-secret-smtp-pass"));
 
-        let tmp = std::env::temp_dir().join("arxiv2pb_smtp_test");
-        let _ = std::fs::create_dir_all(&tmp);
+        let tmp = std::env::temp_dir().join(format!("arxiv2pb_smtp_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
         assert!(matches!(
             send_files_loopback_plaintext_for_test(std::slice::from_ref(&tmp), &cfg),
             Err(NetError::InvalidAttachment(_))
@@ -544,12 +665,20 @@ mod loopback_integration {
             send_files_loopback_plaintext_for_test(std::slice::from_ref(&big_file), &cfg),
             Err(NetError::AttachmentTooLarge { .. })
         ));
-        let _ = std::fs::remove_file(&big_file);
 
         let epub_file = tmp.join("Vaswani 2017 - Attention.epub");
         std::fs::write(&epub_file, b"PK\x03\x04fake-epub-bytes").unwrap();
+        #[cfg(unix)]
+        {
+            let link = tmp.join("linked.epub");
+            std::os::unix::fs::symlink(&epub_file, &link).unwrap();
+            assert!(matches!(
+                send_files_loopback_plaintext_for_test(std::slice::from_ref(&link), &cfg),
+                Err(NetError::InvalidAttachment(_))
+            ));
+        }
         send_files_loopback_plaintext_for_test(std::slice::from_ref(&epub_file), &cfg).unwrap();
-        let _ = std::fs::remove_file(&epub_file);
+        let _ = std::fs::remove_dir_all(&tmp);
 
         srv.join().unwrap();
         let transcript = received.lock().unwrap().clone();

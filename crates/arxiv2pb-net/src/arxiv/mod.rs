@@ -119,17 +119,28 @@ fn fetch_fulltext(
     id: &ArxivId,
     allow_pdf: bool,
 ) -> Result<FetchedPaper, NetError> {
-    // 1. Try native arXiv HTML (keeps version if requested).
-    let arxiv_html_url = format!("{}/{}", endpoints.arxiv_html_base, id.as_str());
-    if let Some(paper) = try_fetch_html(client, &arxiv_html_url, HtmlSource::ArxivHtml) {
-        return Ok(paper);
-    }
-    // 2. Try ar5iv (strip version suffix `vN` — ar5iv only serves unversioned IDs).
-    let ar5iv_url = format!("{}/{}", endpoints.ar5iv_html_base, id.base());
-    if let Some(paper) = try_fetch_html(client, &ar5iv_url, HtmlSource::Ar5iv) {
-        return Ok(paper);
+    let mut last_transient: Option<NetError> = None;
+    let candidates = [
+        (
+            format!("{}/{}", endpoints.arxiv_html_base, id.as_str()),
+            HtmlSource::ArxivHtml,
+        ),
+        (
+            format!("{}/{}", endpoints.ar5iv_html_base, id.base()),
+            HtmlSource::Ar5iv,
+        ),
+    ];
+    for (url, source) in candidates {
+        match try_fetch_html(client, &url, source)? {
+            Ok(Some(paper)) => return Ok(paper),
+            Ok(None) => {}
+            Err(e) => last_transient = Some(e),
+        }
     }
     if !allow_pdf {
+        if let Some(err) = last_transient {
+            return Err(err);
+        }
         return Err(NetError::NotFound(format!(
             "no HTML version found for {id}"
         )));
@@ -143,27 +154,38 @@ fn try_fetch_html(
     client: &SafeHttpClient,
     raw_url: &str,
     source: HtmlSource,
-) -> Option<FetchedPaper> {
-    let url = client.parse_url(raw_url).ok()?;
+) -> Result<Result<Option<FetchedPaper>, NetError>, NetError> {
+    let url = client.parse_url(raw_url)?;
     let resp = match client.get_bounded(&url, &[], Limits::MAX_HTML_BYTES) {
         Ok(r) => r,
+        Err(
+            e @ (NetError::Policy(_)
+            | NetError::TooManyRedirects
+            | NetError::ResponseTooLarge { .. }),
+        ) => return Err(e),
         Err(e) => {
             debug!(url = raw_url, err = %e, "HTML candidate fetch failed");
-            return None;
+            return Ok(Err(e));
         }
     };
+    if matches!(resp.status, 429 | 500..=599) {
+        return Ok(Err(NetError::HttpStatus {
+            status: resp.status,
+            url: resp.final_url,
+        }));
+    }
     if resp.status == 200
         && resp.content_type.to_ascii_lowercase().contains("html")
         && bytes_contains(&resp.body, b"ltx_document")
         && !bytes_contains(&resp.body, b"Conversion to HTML had a Fatal error")
     {
-        return Some(FetchedPaper::Html {
+        return Ok(Ok(Some(FetchedPaper::Html {
             source,
             final_url: resp.final_url,
             bytes: resp.body,
-        });
+        })));
     }
-    None
+    Ok(Ok(None))
 }
 
 fn fetch_pdf_with_endpoints(
@@ -173,15 +195,23 @@ fn fetch_pdf_with_endpoints(
 ) -> Result<Vec<u8>, NetError> {
     let url = client.parse_url(&format!("{}/{}", endpoints.arxiv_pdf_base, id.as_str()))?;
     let resp = client.get_bounded(&url, &[], Limits::MAX_PDF_BYTES)?;
-    if resp.status != 200 || !resp.body.starts_with(b"%PDF") {
+    if resp.status == 404 {
+        return Err(NetError::NotFound(format!("no PDF found for {id}")));
+    }
+    if resp.status != 200 {
+        return Err(NetError::HttpStatus {
+            status: resp.status,
+            url: resp.final_url,
+        });
+    }
+    if !resp.body.starts_with(b"%PDF") {
         return Err(NetError::NotFound(format!(
-            "could not download PDF for {id} (HTTP {})",
-            resp.status
+            "downloaded file for {id} is not a valid PDF"
         )));
     }
     Ok(resp.body)
 }
 
 fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }

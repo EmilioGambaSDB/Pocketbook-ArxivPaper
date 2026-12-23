@@ -9,11 +9,16 @@ const ARXIV_NS: &str = "http://arxiv.org/schemas/atom";
 
 /// Parses an arXiv Atom API response using XXE-proof `roxmltree`.
 pub fn parse_atom_metadata(xml: &str, id: &ArxivId) -> Result<PaperMeta, NetError> {
-    let doc =
-        roxmltree::Document::parse(xml).map_err(|e| NetError::Parse(format!("Atom XML: {e}")))?;
+    let opts = roxmltree::ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 50_000,
+    };
+    let doc = roxmltree::Document::parse_with_options(xml, opts)
+        .map_err(|e| NetError::Parse(format!("Atom XML: {e}")))?;
 
     let entry = doc
-        .descendants()
+        .root_element()
+        .children()
         .find(|n| is_elem(n, ATOM_NS, "entry"))
         .ok_or_else(|| NetError::NotFound(format!("arXiv has no paper with ID {id}")))?;
 
@@ -40,8 +45,7 @@ pub fn parse_atom_metadata(xml: &str, id: &ArxivId) -> Result<PaperMeta, NetErro
         .map(|s| collapse_ws(&s))
         .unwrap_or_default();
     let published = child_text(entry, ATOM_NS, "published")
-        .map(|s| s.trim().chars().take(10).collect::<String>())
-        .filter(|s| s.len() == 10);
+        .and_then(|s| extract_valid_ymd(s.trim()).map(str::to_owned));
     let primary_category = entry
         .children()
         .find(|n| is_elem(n, ARXIV_NS, "primary_category"))
@@ -60,16 +64,30 @@ pub fn parse_atom_metadata(xml: &str, id: &ArxivId) -> Result<PaperMeta, NetErro
     })
 }
 
+fn extract_valid_ymd(s: &str) -> Option<&str> {
+    let b = s.as_bytes();
+    (b.len() >= 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b'-'
+        && b[8..10].iter().all(u8::is_ascii_digit))
+    .then(|| &s[..10])
+}
+
 fn is_elem(node: &roxmltree::Node<'_, '_>, ns: &str, name: &str) -> bool {
     node.is_element() && node.tag_name().name() == name && node.tag_name().namespace() == Some(ns)
 }
 
 fn child_text(parent: roxmltree::Node<'_, '_>, ns: &str, name: &str) -> Option<String> {
-    parent
-        .children()
-        .find(|n| is_elem(n, ns, name))
-        .and_then(|n| n.text())
-        .map(str::to_owned)
+    let node = parent.children().find(|n| is_elem(n, ns, name))?;
+    let mut out = String::new();
+    for child in node.children().filter(roxmltree::Node::is_text) {
+        if let Some(t) = child.text() {
+            out.push_str(t);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn collapse_ws(s: &str) -> String {

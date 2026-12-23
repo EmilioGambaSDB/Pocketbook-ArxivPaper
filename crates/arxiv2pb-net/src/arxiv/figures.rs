@@ -60,21 +60,30 @@ impl FigureFetcher for HttpFigureFetcher<'_> {
     }
 }
 
+fn safe_log_url(raw: &str) -> String {
+    raw.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
 fn fetch_one_figure(client: &SafeHttpClient, raw_url: &str) -> Result<Vec<u8>, FigureFetchError> {
+    let display_url = safe_log_url(raw_url);
     let url = match client.parse_url(raw_url) {
-        Ok(u) => u,
+        Ok(u) if u.url().host_str() != Some("api.zotero.org") => u,
+        Ok(_) => {
+            warn!(url = %display_url, "blocked Zotero API host in figure fetch");
+            return Err(FigureFetchError::BlockedHost(display_url));
+        }
         Err(e) => {
-            warn!(url = raw_url, err = %e, "blocked external figure URL");
-            return Err(FigureFetchError::BlockedHost(raw_url.to_owned()));
+            warn!(url = %display_url, err = %e, "blocked external figure URL");
+            return Err(FigureFetchError::BlockedHost(display_url));
         }
     };
     match client.get_bounded(&url, &[], Limits::MAX_FIGURE_BYTES) {
         Ok(resp) if resp.status == 200 => Ok(resp.body),
         Ok(resp) => Err(FigureFetchError::Failed(format!(
-            "HTTP {} for {raw_url}",
+            "HTTP {} for {display_url}",
             resp.status
         ))),
-        Err(NetError::Policy(_)) => Err(FigureFetchError::BlockedHost(raw_url.to_owned())),
+        Err(NetError::Policy(_)) => Err(FigureFetchError::BlockedHost(display_url)),
         Err(e) => Err(FigureFetchError::Failed(e.to_string())),
     }
 }
