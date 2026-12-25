@@ -168,7 +168,7 @@ fn pack_gray4_png<const STEP: usize>(
 pub(crate) fn encode_pixmap_rgb_png(pixmap: &tiny_skia::Pixmap) -> Result<Vec<u8>, RasterError> {
     let (w, h) = (pixmap.width(), pixmap.height());
     let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
-    for px in pixmap.data().chunks_exact(4) {
+    for px in pixmap.data().as_chunks::<4>().0 {
         rgb.extend_from_slice(&px[..3]);
     }
     write_png(

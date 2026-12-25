@@ -4,7 +4,9 @@ pub mod latexml;
 
 use std::fmt;
 
-use self::latexml::{normalize_latexml_mathml, normalize_latexml_tex};
+use self::latexml::{
+    MAX_MATH_DEPTH, exceeds_latex_depth, normalize_latexml_mathml, normalize_latexml_tex,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MathJob {
@@ -72,7 +74,10 @@ pub(crate) fn render_normalized_svg(
 ) -> Result<RenderedEqSvg, MathFallback> {
     let line_break = norm.display.then_some(max_width_em).flatten();
     let run = |src: &str, input, strict| {
-        if src.is_empty() || (input == mathra::Input::MathMl && contains_dtd(src)) {
+        if src.is_empty()
+            || (input == mathra::Input::MathMl && contains_dtd(src))
+            || (input == mathra::Input::Latex && exceeds_latex_depth(src, MAX_MATH_DEPTH))
+        {
             return None;
         }
         try_mathra(src, input, norm.display, strict, line_break)

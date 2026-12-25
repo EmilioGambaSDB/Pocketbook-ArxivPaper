@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export LC_ALL=C
+export MALLOC_ARENA_MAX=2
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$ROOT/.cache/bench-out"
 mkdir -p "$OUT_DIR"
@@ -12,8 +15,8 @@ MAX_TYPICAL_NONFIG_MS=250
 MAX_MEDIAN_NONFIG_MS=400
 
 echo "==> Building release binary and offline benchmark runner..."
-cargo build --release --bin arxiv2pb --manifest-path "$ROOT/Cargo.toml"
-cargo build --release -p arxiv2pb-core --example bench_convert --manifest-path "$ROOT/Cargo.toml"
+cargo build --release --locked --bin arxiv2pb --manifest-path "$ROOT/Cargo.toml"
+cargo build --release --locked -p arxiv2pb-core --example bench_convert --manifest-path "$ROOT/Cargo.toml"
 
 BIN="$ROOT/target/release/arxiv2pb"
 BENCH="$ROOT/target/release/examples/bench_convert"
@@ -26,11 +29,16 @@ if [[ "$bin_bytes" -gt "$MAX_BIN_BYTES" ]]; then
   exit 1
 fi
 
-echo "==> Checking dynamic library linkage (glibc-only, zero third-party .so)..."
+echo "==> Checking dynamic library linkage (glibc-only allowlist)..."
 ldd_out="$(ldd "$BIN")"
 printf '%s\n' "$ldd_out"
-if printf '%s\n' "$ldd_out" | grep -E 'lib(ssl|crypto|cairo|xml2|png|jpeg|z\.so|node|python)' >/dev/null 2>&1; then
-  echo "FAIL: unexpected third-party shared library dependency in $BIN" >&2
+if printf '%s\n' "$ldd_out" | grep -q 'not found'; then
+  echo "FAIL: unresolved shared library dependency in $BIN" >&2
+  exit 1
+fi
+unexpected="$(printf '%s\n' "$ldd_out" | awk '{print $1}' | grep -vE '^(linux-vdso\.so\.1|libgcc_s\.so\.1|libm\.so\.6|libc\.so\.6|/lib64/ld-linux-x86-64\.so\.2|ld-linux-x86-64\.so\.2)$' || true)"
+if [[ -n "$unexpected" ]]; then
+  echo "FAIL: unexpected shared library dependency in $BIN: $unexpected" >&2
   exit 1
 fi
 
@@ -45,6 +53,14 @@ nonfig_times=()
 typical_nonfig_ms=0
 failures=0
 
+require_int() {
+  local label="$1" name="$2" val="$3"
+  if ! [[ "$val" =~ ^[0-9]+$ ]]; then
+    echo "FAIL: $label missing/invalid integer $name='$val'" >&2
+    exit 1
+  fi
+}
+
 run_one() {
   local dir="$1"
   local label="$2"
@@ -52,10 +68,19 @@ run_one() {
   local out_epub="$OUT_DIR/${label}.epub"
   local log="$OUT_DIR/${label}.time.log"
 
-  "$TIME_BIN" -v "$BENCH" "$dir" "$out_epub" png >"$log" 2>&1
+  if ! "$TIME_BIN" -v "$BENCH" "$dir" "$out_epub" png >"$log" 2>&1; then
+    echo "FAIL: $label exited non-zero:" >&2
+    cat "$log" >&2
+    exit 1
+  fi
 
   local line
-  line="$(grep '^id=' "$log" | head -n 1)"
+  line="$(grep '^id=' "$log" | head -n 1 || true)"
+  if [[ -z "$line" ]]; then
+    echo "FAIL: $label missing benchmark summary line:" >&2
+    cat "$log" >&2
+    exit 1
+  fi
   local rss_kb user_s sys_s wall_ms parse_ms cover_ms fig_ms math_ms write_ms epub_bytes math_failed
   rss_kb="$(awk -F': ' '/Maximum resident set size/ { print $2 }' "$log" | tr -d ' ')"
   user_s="$(awk -F': ' '/User time/ { print $2 }' "$log" | tr -d ' ')"
@@ -68,6 +93,19 @@ run_one() {
   write_ms="$(printf '%s\n' "$line" | sed -n 's/.*write_ms=\([0-9]*\).*/\1/p')"
   epub_bytes="$(printf '%s\n' "$line" | sed -n 's/.*epub_bytes=\([0-9]*\).*/\1/p')"
   math_failed="$(printf '%s\n' "$line" | sed -n 's/.*math_failed=\([0-9]*\).*/\1/p')"
+
+  require_int "$label" rss_kb "$rss_kb"
+  require_int "$label" parse_ms "$parse_ms"
+  require_int "$label" cover_ms "$cover_ms"
+  require_int "$label" figures_ms "$fig_ms"
+  require_int "$label" math_ms "$math_ms"
+  require_int "$label" write_ms "$write_ms"
+  require_int "$label" epub_bytes "$epub_bytes"
+  require_int "$label" math_failed "$math_failed"
+  if ! [[ "$wall_ms" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "FAIL: $label invalid wall_ms='$wall_ms'" >&2
+    exit 1
+  fi
 
   local nonfig_ms=$((parse_ms + cover_ms + math_ms + write_ms))
   local rss_mib cpu_ms epub_kb wall_int

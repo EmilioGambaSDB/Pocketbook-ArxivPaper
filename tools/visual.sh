@@ -8,54 +8,72 @@ if [[ -z "$CHROME" ]]; then
   exit 1
 fi
 
+NO_BUILD=0
+if [[ "${1:-}" == "--no-build" ]]; then
+  NO_BUILD=1
+fi
+
 VIS_DIR="$ROOT/.cache/visual"
 SHOT_DIR="$VIS_DIR/screenshots"
 EPUB_DIR="$ROOT/.cache/e2e-epubs"
 mkdir -p "$VIS_DIR" "$SHOT_DIR" "$EPUB_DIR"
 
+TMP_FILES=()
+cleanup() {
+  local f
+  for f in "${TMP_FILES[@]:-}"; do
+    [[ -n "$f" ]] && rm -f "$f"
+  done
+}
+trap cleanup EXIT INT TERM
+
 PAPERS=(2312.00752 2612.15457 2612.15470)
 
-# Ensure corpus EPUBs exist (generate via release bench_convert if absent).
-need_gen=0
-for id in "${PAPERS[@]}"; do
-  if [[ ! -f "$EPUB_DIR/${id}_png.epub" ]]; then
-    need_gen=1
-  fi
-done
-
-if [[ "$need_gen" -eq 1 ]]; then
-  echo "==> Generating corpus PNG EPUBs via release bench_convert..."
-  cargo build --release -p arxiv2pb-core --example bench_convert --manifest-path "$ROOT/Cargo.toml"
+if [[ "$NO_BUILD" -eq 0 ]]; then
+  echo "==> Regenerating corpus PNG EPUBs via release bench_convert..."
+  cargo build --release --locked -p arxiv2pb-core --example bench_convert --manifest-path "$ROOT/Cargo.toml"
   BENCH_BIN="$ROOT/target/release/examples/bench_convert"
   for id in "${PAPERS[@]}"; do
     "$BENCH_BIN" "$ROOT/tests/corpus/$id" "$EPUB_DIR/${id}_png.epub" png
+  done
+else
+  for id in "${PAPERS[@]}"; do
+    if [[ ! -f "$EPUB_DIR/${id}_png.epub" ]]; then
+      echo "error: missing $EPUB_DIR/${id}_png.epub (omit --no-build)" >&2
+      exit 1
+    fi
   done
 fi
 
 audit_xhtml() {
   local xhtml="$1"
   local tmp="${xhtml%.xhtml}.__audit.xhtml"
-  # Inject an XML-safe CDATA audit script right before </body>.
+  local errlog="${xhtml%.xhtml}.__chrome.err"
+  TMP_FILES+=("$tmp" "$errlog")
+
+  # Inject an XML-safe CDATA audit script before the first </body>.
   awk '
-    /<\/body>/ {
-      print "<script type=\"text/javascript\"><![CDATA["
-      print "window.addEventListener(\"load\", function() {"
-      print "  var imgs = Array.prototype.slice.call(document.querySelectorAll(\"img\"));"
-      print "  var broken = imgs.filter(function(i){ return !i.complete || i.naturalWidth === 0; }).map(function(i){ return i.getAttribute(\"src\"); });"
-      print "  var cw = document.documentElement.clientWidth;"
-      print "  var sw = document.documentElement.scrollWidth;"
-      print "  var ov = Math.max(0, sw - cw);"
-      print "  var d = document.createElement(\"div\");"
-      print "  d.setAttribute(\"id\", \"__visual_audit__\");"
-      print "  d.setAttribute(\"data-imgs\", String(imgs.length));"
-      print "  d.setAttribute(\"data-broken\", String(broken.length));"
-      print "  d.setAttribute(\"data-broken-list\", broken.join(\",\"));"
-      print "  d.setAttribute(\"data-overflow\", String(ov));"
-      print "  d.setAttribute(\"data-cw\", String(cw));"
-      print "  d.setAttribute(\"data-sw\", String(sw));"
-      print "  document.body.appendChild(d);"
-      print "});"
-      print "]]></script>"
+    !done && /<\/body>/ {
+      script = "<script type=\"text/javascript\"><![CDATA[\n" \
+        "window.addEventListener(\"load\", function() {\n" \
+        "  var imgs = Array.prototype.slice.call(document.querySelectorAll(\"img\"));\n" \
+        "  var broken = imgs.filter(function(i){ return !i.complete || i.naturalWidth === 0; }).map(function(i){ return i.getAttribute(\"src\"); });\n" \
+        "  var cw = document.documentElement.clientWidth;\n" \
+        "  var sw = document.documentElement.scrollWidth;\n" \
+        "  var ov = Math.max(0, sw - cw);\n" \
+        "  var d = document.createElement(\"div\");\n" \
+        "  d.setAttribute(\"id\", \"__visual_audit__\");\n" \
+        "  d.setAttribute(\"data-imgs\", String(imgs.length));\n" \
+        "  d.setAttribute(\"data-broken\", String(broken.length));\n" \
+        "  d.setAttribute(\"data-broken-list\", broken.join(\",\"));\n" \
+        "  d.setAttribute(\"data-overflow\", String(ov));\n" \
+        "  d.setAttribute(\"data-cw\", String(cw));\n" \
+        "  d.setAttribute(\"data-sw\", String(sw));\n" \
+        "  document.body.appendChild(d);\n" \
+        "});\n" \
+        "]]></script>"
+      sub(/<\/body>/, script "</body>")
+      done = 1
     }
     { print }
   ' "$xhtml" > "$tmp"
@@ -66,18 +84,22 @@ audit_xhtml() {
     --disable-gpu \
     --no-sandbox \
     --disable-dev-shm-usage \
+    --hide-scrollbars \
     --window-size=1072,1448 \
     --virtual-time-budget=3000 \
     --dump-dom \
-    "file://$tmp" 2>/dev/null || true)"
+    "file://$tmp" 2>"$errlog" || true)"
   rm -f "$tmp"
 
   local line
   line="$(printf '%s\n' "$dom" | grep -o '<div id="__visual_audit__"[^>]*>' | head -n 1 || true)"
   if [[ -z "$line" ]]; then
     echo "FAIL: $xhtml -> audit marker missing (XML parse or load failure)" >&2
+    cat "$errlog" >&2 || true
+    rm -f "$errlog"
     return 1
   fi
+  rm -f "$errlog"
   local imgs broken overflow broken_list
   imgs="$(printf '%s' "$line" | sed -n 's/.*data-imgs="\([^"]*\)".*/\1/p')"
   broken="$(printf '%s' "$line" | sed -n 's/.*data-broken="\([^"]*\)".*/\1/p')"
@@ -98,7 +120,9 @@ audit_xhtml() {
 take_shot() {
   local xhtml="$1"
   local out_png="$2"
-  "$CHROME" \
+  local errlog="${out_png%.png}.__chrome.err"
+  TMP_FILES+=("$errlog")
+  if ! "$CHROME" \
     --headless=new \
     --disable-gpu \
     --no-sandbox \
@@ -107,7 +131,12 @@ take_shot() {
     --window-size=1072,1448 \
     --virtual-time-budget=3000 \
     --screenshot="$out_png" \
-    "file://$xhtml" 2>/dev/null
+    "file://$xhtml" 2>"$errlog"; then
+    cat "$errlog" >&2 || true
+    rm -f "$errlog"
+    return 1
+  fi
+  rm -f "$errlog"
   if [[ ! -s "$out_png" ]]; then
     echo "FAIL: screenshot missing or empty: $out_png" >&2
     return 1
@@ -124,7 +153,6 @@ for id in "${PAPERS[@]}"; do
   unzip -q "$epub" -d "$dest"
 
   echo "==> Visual DOM audit: $id (1072x1448 PocketBook viewport)"
-  # Audit cover, front, and all content chapters (skip nav.xhtml).
   for xhtml in "$dest/EPUB/cover.xhtml" "$dest/EPUB/front.xhtml" "$dest"/EPUB/ch*.xhtml; do
     [[ -f "$xhtml" ]] || continue
     if ! audit_xhtml "$xhtml"; then

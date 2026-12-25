@@ -1,17 +1,28 @@
 id: no-direct-ureq-outside-policy
 language: rust
 severity: error
-message: "Direct ureq calls are forbidden outside crates/arxiv2pb-net/src/policy/ (SSRF boundary)."
+message: "Direct ureq / raw TCP HTTP usage is forbidden outside crates/arxiv2pb-net/src/policy/ (SSRF boundary)."
 ignores:
   - "crates/arxiv2pb-net/src/policy/mod.rs"
+  - "crates/arxiv2pb-net/src/policy/url.rs"
+  - "crates/arxiv2pb-net/src/policy/response.rs"
   - "crates/arxiv2pb-net/src/policy/loopback.rs"
   - "**/tests/**"
 rule:
   any:
-    - pattern: ureq::get($$$)
-    - pattern: ureq::post($$$)
-    - pattern: ureq::patch($$$)
-    - pattern: ureq::put($$$)
-    - pattern: ureq::delete($$$)
-    - pattern: ureq::Agent::new_with_config($$$)
-    - pattern: ureq::Agent::new_with_defaults()
+    - pattern: use ureq;
+    - pattern: use ureq as $ALIAS;
+    - pattern: use ureq::$$$;
+    - pattern: extern crate ureq;
+    - pattern: extern crate ureq as $ALIAS;
+    - kind: scoped_identifier
+      regex: "^(::)?ureq::"
+    - kind: scoped_type_identifier
+      regex: "^(::)?ureq::"
+    - pattern: Agent::new_with_config($$$)
+    - pattern: Agent::new_with_defaults()
+    - pattern: Agent::with_parts($$$)
+    - pattern: TcpStream::connect($$$)
+    - pattern: TcpStream::connect_timeout($$$)
+    - pattern: std::net::TcpStream::connect($$$)
+    - pattern: std::net::TcpStream::connect_timeout($$$)

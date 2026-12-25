@@ -9,6 +9,7 @@ pub struct Limits;
 
 impl Limits {
     pub const MAX_HTML_BYTES: usize = 32 * 1024 * 1024;
+    pub const MAX_HTML_DEPTH: usize = 512;
     pub const MAX_FIGURE_BYTES: usize = 15 * 1024 * 1024;
     pub const MAX_PDF_BYTES: usize = 20 * 1024 * 1024;
     pub const MAX_SMTP_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
@@ -162,6 +163,8 @@ pub struct ConvertStats {
 pub enum ConvertError {
     #[error("HTML exceeds maximum size limit ({actual} > {limit} bytes)")]
     HtmlTooLarge { actual: usize, limit: usize },
+    #[error("HTML exceeds maximum nesting depth ({depth} > {limit})")]
+    HtmlTooDeep { depth: usize, limit: usize },
     #[error("page does not look like a LaTeXML paper (no .ltx_document element)")]
     NotLatexMl,
     #[error(

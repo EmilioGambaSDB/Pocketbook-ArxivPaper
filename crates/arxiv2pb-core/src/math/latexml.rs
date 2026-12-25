@@ -6,10 +6,13 @@ use roxmltree::{Document, Node, ParsingOptions};
 
 use crate::dom::{push_xml_attr, push_xml_text};
 
+pub(crate) const MAX_MATH_DEPTH: usize = 128;
+
 enum MathFrame<'a, 'input> {
     Enter {
         node: Node<'a, 'input>,
         is_root: bool,
+        depth: usize,
     },
     Close(&'a str),
 }
@@ -28,14 +31,22 @@ pub fn normalize_latexml_mathml(raw_mml: &str) -> String {
     let mut stack = vec![MathFrame::Enter {
         node: doc.root_element(),
         is_root: true,
+        depth: 0,
     }];
     while let Some(frame) = stack.pop() {
         match frame {
             MathFrame::Close(tag) => {
                 let _ = write!(out, "</{tag}>");
             }
-            MathFrame::Enter { node, is_root } => {
-                visit_math_node(node, is_root, &mut out, &mut stack);
+            MathFrame::Enter {
+                node,
+                is_root,
+                depth,
+            } => {
+                if depth > MAX_MATH_DEPTH {
+                    return String::new();
+                }
+                visit_math_node(node, is_root, depth, &mut out, &mut stack);
             }
         }
     }
@@ -69,6 +80,7 @@ fn write_math_attrs(node: Node<'_, '_>, is_root: bool, tag: &str, out: &mut Stri
 fn visit_math_node<'a, 'input>(
     node: Node<'a, 'input>,
     is_root: bool,
+    depth: usize,
     out: &mut String,
     stack: &mut Vec<MathFrame<'a, 'input>>,
 ) {
@@ -86,6 +98,7 @@ fn visit_math_node<'a, 'input>(
             stack.push(MathFrame::Enter {
                 node: pres,
                 is_root,
+                depth,
             });
         }
         return;
@@ -118,9 +131,42 @@ fn visit_math_node<'a, 'input>(
             stack.push(MathFrame::Enter {
                 node: child,
                 is_root: false,
+                depth: depth + 1,
             });
         }
     }
+}
+
+/// Returns `true` if LaTeX brace/`\left`/`\begin` nesting exceeds `max_depth`.
+pub(crate) fn exceeds_latex_depth(src: &str, max_depth: usize) -> bool {
+    let is_cmd = |tail: &[u8], kw: &[u8]| {
+        tail.starts_with(kw) && !tail.get(kw.len()).is_some_and(u8::is_ascii_alphabetic)
+    };
+    let bytes = src.as_bytes();
+    let (mut i, mut depth) = (0usize, 0usize);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                let tail = &bytes[i + 1..];
+                if is_cmd(tail, b"left") || is_cmd(tail, b"begin") {
+                    depth += 1;
+                } else if is_cmd(tail, b"right") || is_cmd(tail, b"end") {
+                    depth = depth.saturating_sub(1);
+                } else if matches!(tail.first(), Some(b'\\' | b'{' | b'}')) {
+                    i += 2;
+                    continue;
+                }
+            }
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > max_depth {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Cleans LaTeXML-specific `\displaystyle` / `\textstyle` quirks in `alttext` LaTeX fallback strings.

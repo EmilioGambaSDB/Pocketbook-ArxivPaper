@@ -1,5 +1,5 @@
 [graph]
-all-features = false
+all-features = true
 no-default-features = false
 
 [advisories]
@@ -36,10 +36,25 @@ allow-workspace = true
 deny = [
     { name = "openssl", reason = "Single TLS backend policy: use rustls + ring" },
     { name = "openssl-sys", reason = "No OpenSSL C dependency" },
+    { name = "openssl-src", reason = "No OpenSSL C dependency" },
+    { name = "vendored-openssl", reason = "No OpenSSL C dependency" },
     { name = "native-tls", reason = "Use rustls + ring instead of system/OpenSSL TLS" },
+    { name = "boring", reason = "Single TLS backend policy: use rustls + ring" },
+    { name = "boring-sys", reason = "Single TLS backend policy: use rustls + ring" },
     { name = "aws-lc-rs", reason = "Single TLS crypto provider policy: use ring" },
     { name = "aws-lc-sys", reason = "Single TLS crypto provider policy: use ring" },
+    { name = "rustls-native-certs", reason = "Use bundled webpki-roots consistently" },
     { name = "tokio", reason = "Sync ureq + lettre design avoids async runtime bloat" },
+    { name = "async-std", reason = "Sync ureq + lettre design avoids async runtime bloat" },
+    { name = "smol", reason = "Sync ureq + lettre design avoids async runtime bloat" },
+    { name = "reqwest", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "hyper", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "curl", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "curl-sys", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "surf", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "isahc", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "ureq", wrappers = ["arxiv2pb-net"], reason = "All HTTP must route through SafeHttpClient in arxiv2pb-net" },
+    { name = "lettre", wrappers = ["arxiv2pb-net"], reason = "All SMTP must route through mail.rs in arxiv2pb-net" },
 ]
 
 [sources]

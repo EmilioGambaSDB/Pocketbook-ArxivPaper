@@ -73,17 +73,17 @@ pub(crate) fn convert_row_to_luma(src: &[u8], color_type: png::ColorType, dst: &
             dst[..n].copy_from_slice(&src[..n]);
         }
         png::ColorType::GrayscaleAlpha => {
-            for (d, px) in dst.iter_mut().zip(src.chunks_exact(2)) {
+            for (d, px) in dst.iter_mut().zip(src.as_chunks::<2>().0) {
                 *d = blend_luma_white(px[0], px[1]);
             }
         }
         png::ColorType::Rgb => {
-            for (d, px) in dst.iter_mut().zip(src.chunks_exact(3)) {
+            for (d, px) in dst.iter_mut().zip(src.as_chunks::<3>().0) {
                 *d = rgb_to_luma(px[0], px[1], px[2]);
             }
         }
         png::ColorType::Rgba => {
-            for (d, px) in dst.iter_mut().zip(src.chunks_exact(4)) {
+            for (d, px) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
                 *d = blend_luma_white(rgb_to_luma(px[0], px[1], px[2]), px[3]);
             }
         }

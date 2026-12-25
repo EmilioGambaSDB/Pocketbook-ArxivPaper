@@ -37,7 +37,7 @@ Accepted inputs: `2401.12345`, `2401.12345v2`, `hep-th/9711200`, `arxiv.org/abs|
 2. **SMTP account** to send from (with Gmail/Outlook use an *app password*; port `465` uses SMTPS, all
    other ports require STARTTLS).
 3. **GitHub secrets** (Settings → Secrets and variables → Actions → *New repository secret*):
-   `POCKETBOOK_EMAIL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`.
+   `POCKETBOOK_EMAIL`, `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD` (optional: `SMTP_PORT` defaults to `587`, `SMTP_FROM` defaults to `SMTP_USERNAME`).
 4. **Zotero (optional)**: at <https://www.zotero.org/settings/keys> copy your *userID* and create a key with
    library read + **write** access. Add secrets `ZOTERO_USER_ID` and `ZOTERO_API_KEY`. Tag names can be
    overridden with repository variables `ZOTERO_INBOX_TAG`, `ZOTERO_DONE_TAG`, `ZOTERO_FAILED_TAG`;
@@ -47,7 +47,7 @@ See [`.env.example`](.env.example) for every setting.
 
 ## Local install & usage
 
-Download a prebuilt Linux binary from [GitHub Releases](../../releases), or build from source with Rust ≥ 1.85:
+Download a prebuilt Linux binary from [GitHub Releases](https://github.com/EmilioGambaSDB/Pocketbook-ArxivPaper/releases), or build from source with Rust ≥ 1.89:
 
 ```bash
 cargo install --path crates/arxiv2pb-cli --locked
@@ -56,6 +56,7 @@ arxiv2pb convert 1706.03762                      # writes out/Vaswani 2017 - Att
 arxiv2pb convert 1706.03762 --send               # ...and mails it to PocketBook
 arxiv2pb send out/*.epub                         # mail existing EPUB/PDF files
 arxiv2pb zotero-sync --dry-run                   # list what the Zotero inbox would send
+arxiv2pb zotero-sync --no-send                   # convert and re-tag without e-mailing
 arxiv2pb zotero-sync --check-only                # print pending inbox count
 ```
 

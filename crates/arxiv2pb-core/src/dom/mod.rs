@@ -1,10 +1,12 @@
 //! Flat, cache-local `u32`-indexed DOM backed by `Vec<NodeId>` child lists.
 
+mod depth;
 pub mod node;
 pub mod parse;
 mod query;
 pub mod xml;
 
+pub(crate) use depth::check_html_depth;
 pub use node::{Element, Node, NodeId, NodeKind, Ns};
 pub use parse::parse_html;
 pub use xml::{XmlBuilder, has_visible_xml_text, push_xml_attr, push_xml_text, serialize_node};

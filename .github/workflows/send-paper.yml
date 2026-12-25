@@ -36,6 +36,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Validate SMTP secrets before building when send=true
+        if: inputs.send
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          POCKETBOOK_EMAIL: ${{ secrets.POCKETBOOK_EMAIL }}
+        run: |
+          missing=0
+          for name in SMTP_HOST SMTP_USERNAME SMTP_PASSWORD POCKETBOOK_EMAIL; do
+            if [ -z "${!name}" ]; then
+              echo "FAIL: missing required secret $name when send=true" >&2
+              missing=1
+            fi
+          done
+          exit "$missing"
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -57,8 +74,12 @@ jobs:
           POCKETBOOK_EMAIL: ${{ secrets.POCKETBOOK_EMAIL }}
         run: |
           args=(--math-format "${MATH_FORMAT:-png}")
-          [ "$SEND" = "true" ] && args+=(--send)
-          [ "$COLOR_FIGURES" = "true" ] && args+=(--color-figures)
+          if [ "$SEND" = "true" ]; then
+            args+=(--send)
+          fi
+          if [ "$COLOR_FIGURES" = "true" ]; then
+            args+=(--color-figures)
+          fi
           ./target/release/arxiv2pb convert "${args[@]}" -o out -- "$PAPERS"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

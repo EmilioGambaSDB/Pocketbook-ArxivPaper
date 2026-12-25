@@ -12,7 +12,7 @@ use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::dom::parse_html;
+use crate::dom::{check_html_depth, parse_html};
 use crate::model::{ConvertError, ConvertOptions, ConvertStats, HtmlSource, Limits, PaperMeta};
 use crate::passes::{extract_and_sanitize, transform_and_serialize};
 use crate::raster::make_cover_png;
@@ -158,6 +158,13 @@ pub fn convert_html_to_epub<W: Write + Seek>(
         return Err(ConvertError::HtmlTooLarge {
             actual: html_bytes.len(),
             limit: Limits::MAX_HTML_BYTES,
+        });
+    }
+
+    if let Err(depth) = check_html_depth(html_bytes, Limits::MAX_HTML_DEPTH) {
+        return Err(ConvertError::HtmlTooDeep {
+            depth,
+            limit: Limits::MAX_HTML_DEPTH,
         });
     }
 
