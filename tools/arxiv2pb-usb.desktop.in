@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=arxiv2pb (USB)
+Comment=Convert arXiv papers to PocketBook EPUB 3.3 via Docker
+Exec=@REPO_ROOT@/tools/arxiv2pb-usb.sh
+Icon=document-save
+Terminal=false
+Categories=Office;Education;Utility;

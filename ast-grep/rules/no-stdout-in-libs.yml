@@ -1,0 +1,25 @@
+id: no-stdout-in-library-crates
+language: rust
+severity: error
+message: "Library crates (arxiv2pb-core, arxiv2pb-net) must use tracing rather than stdout/stderr printing."
+files:
+  - "crates/arxiv2pb-core/src/**/*.rs"
+  - "crates/arxiv2pb-net/src/**/*.rs"
+rule:
+  any:
+    - pattern: println!($$$)
+    - pattern: eprintln!($$$)
+    - pattern: print!($$$)
+    - pattern: eprint!($$$)
+    - pattern: dbg!($$$)
+    - pattern: std::println!($$$)
+    - pattern: std::eprintln!($$$)
+    - pattern: std::print!($$$)
+    - pattern: std::eprint!($$$)
+    - pattern: std::dbg!($$$)
+    - pattern: io::stdout($$$)
+    - pattern: io::stderr($$$)
+    - pattern: std::io::stdout($$$)
+    - pattern: std::io::stderr($$$)
+    - pattern: stdout()
+    - pattern: stderr()

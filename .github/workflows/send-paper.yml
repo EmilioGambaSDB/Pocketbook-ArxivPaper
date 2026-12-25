@@ -1,6 +1,7 @@
 # Run from the Actions tab (also works from the GitHub mobile app):
 # paste one or more arXiv IDs or arxiv.org / alphaxiv.org links.
 name: Send paper to PocketBook
+
 on:
   workflow_dispatch:
     inputs:
@@ -12,18 +13,59 @@ on:
         description: E-mail to my PocketBook (otherwise only attach the EPUB to the run)
         type: boolean
         default: true
+      math_format:
+        description: Equation format (png, svg, or mathml)
+        required: false
+        type: choice
+        default: png
+        options:
+          - png
+          - svg
+          - mathml
+      color_figures:
+        description: Keep figures in colour instead of e-ink grayscale
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   convert:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup
+      - name: Validate SMTP secrets before building when send=true
+        if: inputs.send
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          POCKETBOOK_EMAIL: ${{ secrets.POCKETBOOK_EMAIL }}
+        run: |
+          missing=0
+          for name in SMTP_HOST SMTP_USERNAME SMTP_PASSWORD POCKETBOOK_EMAIL; do
+            if [ -z "${!name}" ]; then
+              echo "FAIL: missing required secret $name when send=true" >&2
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build arxiv2pb
+        run: cargo build --release --locked --bin arxiv2pb
+
       - name: Convert${{ inputs.send && ' and send' || '' }}
         env:
           PAPERS: ${{ inputs.papers }}
           SEND: ${{ inputs.send }}
+          MATH_FORMAT: ${{ inputs.math_format }}
+          COLOR_FIGURES: ${{ inputs.color_figures }}
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
@@ -31,10 +73,16 @@ jobs:
           SMTP_FROM: ${{ secrets.SMTP_FROM }}
           POCKETBOOK_EMAIL: ${{ secrets.POCKETBOOK_EMAIL }}
         run: |
-          args=()
-          [ "$SEND" = "true" ] && args+=(--send)
-          arxiv2pb convert "${args[@]}" -o out -- "$PAPERS"
-      - uses: actions/upload-artifact@v4
+          args=(--math-format "${MATH_FORMAT:-png}")
+          if [ "$SEND" = "true" ]; then
+            args+=(--send)
+          fi
+          if [ "$COLOR_FIGURES" = "true" ]; then
+            args+=(--color-figures)
+          fi
+          ./target/release/arxiv2pb convert "${args[@]}" -o out -- "$PAPERS"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: papers

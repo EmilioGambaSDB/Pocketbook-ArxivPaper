@@ -1,0 +1,35 @@
+{
+  "arxiv_id": "2612.15457",
+  "title": "Listen to the vacuum: quantum fluids as laboratories for quantum field entanglement",
+  "authors": [
+    "Adri\u00e0 Delhom",
+    "\u00c1lvaro Parra-L\u00f3pez",
+    "Patricia Ribes-Metidieri",
+    "Ivan Agullo"
+  ],
+  "published": "2026-12-09",
+  "primary_category": "cond-mat.quant-gas",
+  "licenses": [
+    "http://creativecommons.org/licenses/by/4.0/"
+  ],
+  "html_url": "https://arxiv.org/html/2612.15457",
+  "base_url": "https://arxiv.org/html/2612.15457",
+  "html_bytes": 688065,
+  "html_sha256": "be0359dc7bbc719e68aabd077ae82751991500b3dd5d09aa6147fad27fa4756b",
+  "assets": {
+    "https://arxiv.org/html/2612.15457v1/Hist2DCycle.svg": "837f0f7f6530efd4_Hist2DCycle.svg",
+    "https://arxiv.org/html/2612.15457v1/LN_vs_T_2D_cutoff.svg": "b39a5a94aa21880f_LN_vs_T_2D_cutoff.svg",
+    "https://arxiv.org/html/2612.15457v1/LNvsT2DCycle_grid.svg": "fd9f97603203631a_LNvsT2DCycle_grid.svg",
+    "https://arxiv.org/html/2612.15457v1/bands_Rb6_N6_N16_grid.svg": "260b816934c279b3_bands_Rb6_N6_N16_grid.svg",
+    "https://arxiv.org/html/2612.15457v1/bands_howto.svg": "4843f56af42bd391_bands_howto.svg",
+    "https://arxiv.org/html/2612.15457v1/cycle_delta_2D.svg": "62be61ff4c68376c_cycle_delta_2D.svg",
+    "https://arxiv.org/html/2612.15457v1/drawing_harmonic_oscillators.png": "f20da58871caab7c_drawing_harmonic_oscillators.png",
+    "https://arxiv.org/html/2612.15457v1/drawing_two_functions_one_region.svg": "cffd7a5a9749aede_drawing_two_functions_one_region.svg",
+    "https://arxiv.org/html/2612.15457v1/fig3_pipeline.svg": "0bf758fea3f11dfb_fig3_pipeline.svg",
+    "https://arxiv.org/html/2612.15457v1/frontier_vs_modes.svg": "e1e6f8b54957ea64_frontier_vs_modes.svg",
+    "https://arxiv.org/html/2612.15457v1/noisefree.svg": "204542f225541480_noisefree.svg",
+    "https://arxiv.org/html/2612.15457v1/pol_kmk_LN_phonon_claude2023.svg": "b837d018932dd447_pol_kmk_LN_phonon_claude2023.svg",
+    "https://arxiv.org/html/2612.15457v1/scattering_length.svg": "f352c0dcf836ab74_scattering_length.svg",
+    "https://arxiv.org/html/2612.15457v1/subsystems.svg": "7e046fab6c5dc471_subsystems.svg"
+  }
+}

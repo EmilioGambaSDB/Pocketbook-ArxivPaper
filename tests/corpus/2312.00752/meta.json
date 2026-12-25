@@ -1,0 +1,35 @@
+{
+  "arxiv_id": "2312.00752",
+  "title": "Mamba: Linear-Time Sequence Modeling with Selective State Spaces",
+  "authors": [
+    "Albert Gu",
+    "Tri Dao"
+  ],
+  "published": "2023-12-01",
+  "primary_category": "cs.LG",
+  "licenses": [
+    "http://creativecommons.org/licenses/by/4.0/"
+  ],
+  "html_url": "https://arxiv.org/html/2312.00752",
+  "base_url": "https://arxiv.org/html/2312.00752",
+  "html_bytes": 668299,
+  "html_sha256": "bbcc6753f5e2712924125b26d51b4f6979b592218f3071af297795efe48f30d9",
+  "assets": {
+    "https://arxiv.org/html/2312.00752v2/architecture.svg": "c7968ddf587d01e2_architecture.svg",
+    "https://arxiv.org/html/2312.00752v2/copying.svg": "5f2481d5848513f1_copying.svg",
+    "https://arxiv.org/html/2312.00752v2/dna_length.svg": "a348d1e37e675e72_dna_length.svg",
+    "https://arxiv.org/html/2312.00752v2/dna_scaling.svg": "04bc0ad6d4322beb_dna_scaling.svg",
+    "https://arxiv.org/html/2312.00752v2/induction.svg": "9ef2873f9d81caca_induction.svg",
+    "https://arxiv.org/html/2312.00752v2/mamba_inference.svg": "0d50b580cf275274_mamba_inference.svg",
+    "https://arxiv.org/html/2312.00752v2/pile_2k.svg": "e7eb9d5986c8d181_pile_2k.svg",
+    "https://arxiv.org/html/2312.00752v2/pile_2k_ablations_h3.svg": "0549796c5281a19c_pile_2k_ablations_h3.svg",
+    "https://arxiv.org/html/2312.00752v2/pile_2k_ablations_mamba.svg": "8addc90f690a0dd2_pile_2k_ablations_mamba.svg",
+    "https://arxiv.org/html/2312.00752v2/pile_8k.svg": "e09ca5f162f64e9f_pile_8k.svg",
+    "https://arxiv.org/html/2312.00752v2/selection.svg": "35774e1dd8ba568a_selection.svg",
+    "https://arxiv.org/html/2312.00752v2/species.svg": "44541dc3d710fcf6_species.svg",
+    "https://arxiv.org/html/2312.00752v2/ssm_scan.svg": "256c062f1f9eda01_ssm_scan.svg",
+    "https://arxiv.org/html/2312.00752v2/youtubemix.svg": "9dab57d1ae7dbb2f_youtubemix.svg",
+    "https://arxiv.org/html/2312.00752v2/youtubemix_ablations.svg": "3c9862143af351c6_youtubemix_ablations.svg",
+    "https://arxiv.org/html/2312.00752v2/youtubemix_ablations_center.svg": "89e4904beba10a11_youtubemix_ablations_center.svg"
+  }
+}

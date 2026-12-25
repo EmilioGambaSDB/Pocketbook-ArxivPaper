@@ -1,13 +1,62 @@
 name: CI
+
 on:
   push:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  test:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup
-      - run: pytest -q
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Cache static-analysis CLIs (cargo-deny, ast-grep)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: tools-cache
+        with:
+          path: ~/.ci-tools
+          key: ${{ runner.os }}-ci-tools-cargo-deny-0.22.3-ast-grep-0.51.3
+
+      - name: Build missing pinned static-analysis CLIs
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo install --root "$HOME/.ci-tools" --locked --version 0.22.3 cargo-deny
+          cargo install --root "$HOME/.ci-tools" --locked --version 0.51.3 ast-grep
+
+      - name: Expose static-analysis CLIs on PATH
+        run: echo "$HOME/.ci-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Cache epubcheck 5.1.0
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .cache/epubcheck
+          key: epubcheck-5.1.0
+
+      - name: Layer 1-2 static checks & unit/property invariants
+        run: make check
+
+      - name: Layer 2 supply-chain, license, SHA-pin & secret audit
+        run: make audit
+
+      - name: Layer 3 real CC-BY corpus epubcheck 5.1.0 + loopback & CLI E2E
+        run: make verify-e2e
+
+      - name: Layer 3 headless Chromium 1072x1448 visual audit
+        run: make visual
+
+      - name: Layer 3 binary size, linkage, RSS & CPU benchmark gates
+        run: make bench

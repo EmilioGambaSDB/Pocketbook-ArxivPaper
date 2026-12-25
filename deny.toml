@@ -1,0 +1,64 @@
+[graph]
+all-features = true
+no-default-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = []
+
+# ring ships BoringSSL-derived C/asm under a composite OpenSSL/ISC/MIT notice.
+[[licenses.clarify]]
+crate = "ring"
+expression = "MIT AND ISC AND OpenSSL"
+license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+allow-workspace = true
+deny = [
+    { name = "openssl", reason = "Single TLS backend policy: use rustls + ring" },
+    { name = "openssl-sys", reason = "No OpenSSL C dependency" },
+    { name = "openssl-src", reason = "No OpenSSL C dependency" },
+    { name = "vendored-openssl", reason = "No OpenSSL C dependency" },
+    { name = "native-tls", reason = "Use rustls + ring instead of system/OpenSSL TLS" },
+    { name = "boring", reason = "Single TLS backend policy: use rustls + ring" },
+    { name = "boring-sys", reason = "Single TLS backend policy: use rustls + ring" },
+    { name = "aws-lc-rs", reason = "Single TLS crypto provider policy: use ring" },
+    { name = "aws-lc-sys", reason = "Single TLS crypto provider policy: use ring" },
+    { name = "rustls-native-certs", reason = "Use bundled webpki-roots consistently" },
+    { name = "tokio", reason = "Sync ureq + lettre design avoids async runtime bloat" },
+    { name = "async-std", reason = "Sync ureq + lettre design avoids async runtime bloat" },
+    { name = "smol", reason = "Sync ureq + lettre design avoids async runtime bloat" },
+    { name = "reqwest", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "hyper", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "curl", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "curl-sys", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "surf", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "isahc", reason = "All HTTP must route through SafeHttpClient (ureq) in arxiv2pb-net" },
+    { name = "ureq", wrappers = ["arxiv2pb-net"], reason = "All HTTP must route through SafeHttpClient in arxiv2pb-net" },
+    { name = "lettre", wrappers = ["arxiv2pb-net"], reason = "All SMTP must route through mail.rs in arxiv2pb-net" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
