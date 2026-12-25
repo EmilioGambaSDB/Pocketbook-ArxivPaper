@@ -9,7 +9,7 @@ use tracing::debug;
 use crate::policy::{NetError, SafeHttpClient};
 
 pub use self::atom::parse_atom_metadata;
-pub use self::figures::HttpFigureFetcher;
+pub use self::figures::{HttpFigureFetcher, PublicImageFetcher};
 
 /// Endpoint roots for arXiv metadata, HTML, ar5iv, and PDF retrieval.
 #[derive(Debug, Clone)]

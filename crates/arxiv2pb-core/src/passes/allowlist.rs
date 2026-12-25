@@ -180,13 +180,14 @@ pub fn sanitize_anchor_href(raw: &str, effective_base: &str, meta: &PaperMeta) -
 }
 
 fn same_paper_fragment<'a>(url: &'a Url, meta: &PaperMeta) -> Option<&'a str> {
+    let arxiv_id = meta.id.arxiv_id()?;
     let frag = url.fragment().filter(|f| !f.is_empty())?;
     let host = url.host_str()?.to_ascii_lowercase();
     if !has_word(SAME_PAPER_HOSTS, &host) {
         return None;
     }
     let parsed_id = ArxivId::parse(url.as_str()).ok()?;
-    (parsed_id.base() == meta.arxiv_id.base()).then_some(frag)
+    (parsed_id.base() == arxiv_id.base()).then_some(frag)
 }
 
 fn encode_spaces(s: &str) -> String {

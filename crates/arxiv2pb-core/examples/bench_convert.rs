@@ -12,8 +12,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use arxiv2pb_core::{
-    ArxivId, ConvertOptions, FigureColor, FigureFetchError, FigureFetcher, HtmlSource, Limits,
-    MathFormat, PaperMeta, convert_html_to_epub,
+    ArxivId, ConvertOptions, DocumentId, FigureColor, FigureFetchError, FigureFetcher, HtmlSource,
+    Limits, MathFormat, PaperMeta, convert_html_to_epub,
 };
 use serde_json::Value;
 
@@ -116,7 +116,7 @@ fn parse_meta(v: &Value) -> Result<(PaperMeta, HtmlSource, String), String> {
 
     Ok((
         PaperMeta {
-            arxiv_id,
+            id: DocumentId::Arxiv(arxiv_id),
             title,
             authors,
             abstract_text: String::new(),
@@ -193,7 +193,7 @@ fn run() -> Result<(), String> {
 
     println!(
         "id={} mode={} wall_ms={elapsed_ms:.1} parse_ms={} cover_ms={} figures_ms={} math_ms={} write_ms={} epub_bytes={} math_rendered={} math_failed={} figures={} chapters={}",
-        meta.arxiv_id,
+        meta.id,
         mode,
         stats.parse_ms,
         stats.cover_ms,

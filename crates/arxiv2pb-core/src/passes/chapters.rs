@@ -228,8 +228,8 @@ fn wrap_xhtml_document(title: &str, body: &str) -> String {
 }
 
 fn write_front_header(out: &mut String, meta: &PaperMeta, source: HtmlSource) {
-    out.push_str("<p class=\"paper-source\">arXiv:");
-    push_xml_text(out, meta.arxiv_id.as_str());
+    out.push_str("<p class=\"paper-source\">");
+    push_xml_text(out, &meta.id.banner_label());
     if let Some(cat) = meta.primary_category.as_deref() {
         out.push_str(" [");
         push_xml_text(out, cat);

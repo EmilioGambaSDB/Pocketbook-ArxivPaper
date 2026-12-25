@@ -37,11 +37,11 @@ pub(crate) fn build_nav_xhtml(chapters: &[ChapterXhtml]) -> String {
 
 pub(crate) fn build_toc_ncx(meta: &PaperMeta, chapters: &[ChapterXhtml]) -> String {
     let mut x = XmlBuilder::with_capacity(2048);
-    let uid = format!("arxiv:{}", meta.arxiv_id.as_str());
+    let uid = meta.id.identifier_uri();
     let doc_title = if has_visible_xml_text(&meta.title) {
         meta.title.as_str()
     } else {
-        meta.arxiv_id.as_str()
+        meta.id.fallback_title()
     };
     x.raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     x.open(

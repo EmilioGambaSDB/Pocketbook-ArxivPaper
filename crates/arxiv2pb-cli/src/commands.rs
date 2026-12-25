@@ -6,7 +6,7 @@ use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 
 use arxiv2pb_core::{
-    ArxivId, ConvertError, ConvertOptions, HtmlSource, PaperMeta, convert_html_to_epub,
+    ArxivId, ConvertError, ConvertOptions, DocumentId, HtmlSource, PaperMeta, convert_html_to_epub,
 };
 use arxiv2pb_net::{
     FetchedPaper, HttpFigureFetcher, SafeHttpClient, fetch_paper, fetch_pdf, send_files,
@@ -102,7 +102,8 @@ pub(crate) fn convert_one_paper(
     match fetched {
         FetchedPaper::Pdf { bytes } => {
             warn!("{id}: no HTML version on arXiv or ar5iv, falling back to PDF");
-            write_pdf(&meta, id, out_dir, &bytes, used_paths)
+            let doc_id = DocumentId::Arxiv(id.clone());
+            write_pdf(&meta, &doc_id, out_dir, &bytes, used_paths)
         }
         FetchedPaper::Html {
             source,
@@ -137,7 +138,8 @@ fn write_html_or_fallback(
     allow_pdf: bool,
     used_paths: &mut HashSet<PathBuf>,
 ) -> Result<PathBuf, PaperError> {
-    let epub_path = allocate_unique_path(out_dir, payload.meta, payload.id, "epub", used_paths);
+    let doc_id = DocumentId::Arxiv(payload.id.clone());
+    let epub_path = allocate_unique_path(out_dir, payload.meta, &doc_id, "epub", used_paths);
     refuse_symlink_or_dir(&epub_path)?;
     let (tmp_path, file) = create_temp_sibling(out_dir, "epub")?;
     let fig_fetcher = HttpFigureFetcher::new(client);
@@ -193,7 +195,7 @@ fn write_html_or_fallback(
                 kind: classify_net_error(&e),
                 message: format!("{}: PDF fallback failed: {e}", payload.id),
             })?;
-            write_pdf(payload.meta, payload.id, out_dir, &pdf, used_paths)
+            write_pdf(payload.meta, &doc_id, out_dir, &pdf, used_paths)
         }
     }
 }

@@ -20,9 +20,10 @@ fn build_cover_svg(meta: &PaperMeta) -> String {
     let mut x = XmlBuilder::with_capacity(4096);
     let margin_s = MARGIN.to_string();
     let rule_x2 = (COVER_W - MARGIN).to_string();
-    write_header_banner(&mut x, meta.arxiv_id.as_str(), &margin_s);
+    let banner = meta.id.banner_label();
+    write_header_banner(&mut x, &banner, &margin_s);
 
-    let y = write_title_block(&mut x, &meta.title, meta.arxiv_id.as_str(), &margin_s);
+    let y = write_title_block(&mut x, &meta.title, meta.id.fallback_title(), &margin_s);
     let y_s = y.to_string();
     x.empty(
         "line",
@@ -62,7 +63,7 @@ fn put_text(x: &mut XmlBuilder, margin_s: &str, y: u32, st: TextStyle, text: &st
     );
 }
 
-fn write_header_banner(x: &mut XmlBuilder, arxiv_id: &str, margin_s: &str) {
+fn write_header_banner(x: &mut XmlBuilder, banner: &str, margin_s: &str) {
     let dims = [
         ("xmlns", "http://www.w3.org/2000/svg"),
         ("width", "1072"),
@@ -89,7 +90,7 @@ fn write_header_banner(x: &mut XmlBuilder, arxiv_id: &str, margin_s: &str) {
         margin_s,
         96,
         TextStyle("ArxivSans", 48, true, "#ffffff"),
-        &format!("arXiv:{arxiv_id}"),
+        banner,
     );
 }
 

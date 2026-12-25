@@ -3,24 +3,21 @@
 
 #[cfg(feature = "test-loopback")]
 mod loopback;
+mod public_url;
 mod response;
 mod url;
 
-use std::sync::Arc;
-use std::time::Duration;
-
+use ::url::Url;
 use arxiv2pb_core::Limits;
 use tracing::debug;
 use ureq::Agent;
-use ureq::config::Config;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-use ureq::unversioned::transport::DefaultConnector;
 
+pub use self::public_url::PublicHttpsUrl;
+use self::public_url::UrlPolicy;
 pub use self::response::HttpResponse;
 use self::response::{
-    backoff_delay, is_sensitive_header, map_ureq_err, read_bounded_response, retry_delay,
+    backoff_delay, build_production_agent, read_bounded_response, retry_delay, send_single,
 };
-use self::url::GlobalIpResolver;
 pub use self::url::{
     ALLOWED_HOSTS, AllowlistedUrl, NetError, PolicyError, USER_AGENT, is_global_ip,
 };
@@ -53,32 +50,8 @@ impl SafeHttpClient {
     /// global-IP custom DNS resolver, and disabled automatic redirects.
     #[must_use]
     pub fn new() -> Self {
-        // Single-TLS-provider policy uses audited `ring` (aws-lc-rs is banned in deny.toml).
-        #[allow(deprecated)]
-        let crypto = Arc::new(rustls::crypto::ring::default_provider());
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .root_certs(RootCerts::WebPki)
-            .unversioned_rustls_crypto_provider(crypto)
-            .build();
-        let config = Config::builder()
-            .https_only(true)
-            .proxy(None)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_global(Some(Duration::from_secs(60)))
-            .user_agent(USER_AGENT)
-            .tls_config(tls)
-            .build();
-        let agent = Agent::with_parts(
-            config,
-            DefaultConnector::default(),
-            GlobalIpResolver::default(),
-        );
         Self {
-            agent,
+            agent: build_production_agent(),
             mode: Mode::Production,
         }
     }
@@ -92,12 +65,31 @@ impl SafeHttpClient {
         }
     }
 
-    /// Validates `raw` against this client's URL policy.
+    /// Validates `raw` against this client's strict allowlist URL policy.
     pub fn parse_url(&self, raw: &str) -> Result<AllowlistedUrl, PolicyError> {
         match self.mode {
             Mode::Production => AllowlistedUrl::parse(raw),
             #[cfg(feature = "test-loopback")]
             Mode::Loopback { port } => loopback::parse_loopback_url(raw, port),
+        }
+    }
+
+    /// Validates `raw` against this client's public-image URL policy (HTTPS, domain-only,
+    /// excluding `api.zotero.org`, `localhost`, `*.local`, `*.internal`).
+    pub fn parse_public_image_url(&self, raw: &str) -> Result<PublicHttpsUrl, PolicyError> {
+        match self.mode {
+            Mode::Production => PublicHttpsUrl::parse(raw),
+            #[cfg(feature = "test-loopback")]
+            Mode::Loopback { port } => {
+                loopback::parse_loopback_url(raw, port).map(|u| PublicHttpsUrl(u.0))
+            }
+        }
+    }
+
+    fn parse_url_with_policy(&self, raw: &str, policy: UrlPolicy) -> Result<Url, PolicyError> {
+        match policy {
+            UrlPolicy::Allowlisted => self.parse_url(raw).map(|u| u.0),
+            UrlPolicy::PublicImage => self.parse_public_image_url(raw).map(|u| u.0),
         }
     }
 
@@ -109,7 +101,31 @@ impl SafeHttpClient {
         headers: &[(&str, &str)],
         max_bytes: usize,
     ) -> Result<HttpResponse, NetError> {
-        self.execute_with_retry("GET", url, headers, None, max_bytes)
+        self.execute_with_retry(
+            "GET",
+            url.url(),
+            UrlPolicy::Allowlisted,
+            headers,
+            None,
+            max_bytes,
+        )
+    }
+
+    /// Executes an unauthenticated HTTP GET for a public image URL, re-validating every
+    /// redirect hop against [`PublicHttpsUrl`] policy with strict streaming body cap.
+    pub fn get_public_image_bounded(
+        &self,
+        url: &PublicHttpsUrl,
+        max_bytes: usize,
+    ) -> Result<HttpResponse, NetError> {
+        self.execute_with_retry(
+            "GET",
+            url.url(),
+            UrlPolicy::PublicImage,
+            &[],
+            None,
+            max_bytes,
+        )
     }
 
     /// Executes an HTTP PATCH with JSON payload, retry only on `429`, and bounded response.
@@ -120,20 +136,29 @@ impl SafeHttpClient {
         json_body: &[u8],
         max_bytes: usize,
     ) -> Result<HttpResponse, NetError> {
-        self.execute_with_retry("PATCH", url, headers, Some(json_body), max_bytes)
+        self.execute_with_retry(
+            "PATCH",
+            url.url(),
+            UrlPolicy::Allowlisted,
+            headers,
+            Some(json_body),
+            max_bytes,
+        )
     }
 
     fn execute_with_retry(
         &self,
         method: &str,
-        initial_url: &AllowlistedUrl,
+        initial_url: &Url,
+        policy: UrlPolicy,
         headers: &[(&str, &str)],
         json_body: Option<&[u8]>,
         max_bytes: usize,
     ) -> Result<HttpResponse, NetError> {
         let is_idempotent = method == "GET";
         for attempt in 0..3u32 {
-            match self.follow_redirects(method, initial_url, headers, json_body, max_bytes) {
+            match self.follow_redirects(method, initial_url, policy, headers, json_body, max_bytes)
+            {
                 Ok(resp)
                     if attempt < 2
                         && (resp.status == 429
@@ -163,20 +188,27 @@ impl SafeHttpClient {
     fn follow_redirects(
         &self,
         method: &str,
-        initial_url: &AllowlistedUrl,
+        initial_url: &Url,
+        policy: UrlPolicy,
         headers: &[(&str, &str)],
         json_body: Option<&[u8]>,
         max_bytes: usize,
     ) -> Result<HttpResponse, NetError> {
         let mut current = initial_url.clone();
-        let initial_origin = initial_url.url().origin();
+        let initial_origin = initial_url.origin();
         let mut include_sensitive = true;
         let mut cur_method = method;
         let mut cur_body = json_body;
 
         for hop in 0..=Limits::MAX_REDIRECTS {
-            let resp =
-                self.send_single(cur_method, &current, headers, include_sensitive, cur_body)?;
+            let resp = send_single(
+                &self.agent,
+                cur_method,
+                &current,
+                headers,
+                include_sensitive,
+                cur_body,
+            )?;
             let status = resp.status().as_u16();
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {
                 return read_bounded_response(resp, current.as_str(), max_bytes);
@@ -187,12 +219,12 @@ impl SafeHttpClient {
             let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
                 return read_bounded_response(resp, current.as_str(), max_bytes);
             };
-            let joined = url::join_redirect(&current, loc)?;
-            let next = self.parse_url(&joined)?;
-            let same_origin = next.url().origin() == initial_origin;
+            let joined = self::url::join_redirect(&current, loc)?;
+            let next = self.parse_url_with_policy(&joined, policy)?;
+            let same_origin = next.origin() == initial_origin;
             if cur_method != "GET" && !same_origin {
                 return Err(NetError::Policy(PolicyError::HostNotAllowed {
-                    host: next.url().host_str().unwrap_or("").to_owned(),
+                    host: next.host_str().unwrap_or("").to_owned(),
                 }));
             }
             // Monotonic latch prevents A -> B -> A redirects from re-attaching credentials.
@@ -205,37 +237,6 @@ impl SafeHttpClient {
             current = next;
         }
         Err(NetError::TooManyRedirects)
-    }
-
-    fn send_single(
-        &self,
-        method: &str,
-        url: &AllowlistedUrl,
-        headers: &[(&str, &str)],
-        include_sensitive: bool,
-        json_body: Option<&[u8]>,
-    ) -> Result<ureq::http::Response<ureq::Body>, NetError> {
-        let filtered = headers
-            .iter()
-            .copied()
-            .filter(|(k, _)| include_sensitive || !is_sensitive_header(k));
-        let res = if method == "PATCH" {
-            let mut req = self
-                .agent
-                .patch(url.as_str())
-                .header("Content-Type", "application/json");
-            for (k, v) in filtered {
-                req = req.header(k, v);
-            }
-            req.send(json_body.unwrap_or(&[]))
-        } else {
-            let mut req = self.agent.get(url.as_str());
-            for (k, v) in filtered {
-                req = req.header(k, v);
-            }
-            req.call()
-        };
-        res.map_err(map_ureq_err)
     }
 
     const fn is_loopback(&self) -> bool {

@@ -1,9 +1,16 @@
 //! Bounded HTTP response reader, header helpers, and retry backoff timing.
 
 use std::io::Read as _;
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::url::{NetError, PolicyError};
+use ureq::Agent;
+use ureq::config::Config;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::unversioned::transport::DefaultConnector;
+use url::Url;
+
+use super::url::{GlobalIpResolver, NetError, PolicyError, USER_AGENT};
 
 /// Bounded HTTP response returned by [`super::SafeHttpClient`].
 #[derive(Debug, Clone)]
@@ -25,7 +32,7 @@ impl HttpResponse {
     }
 }
 
-pub(super) fn is_sensitive_header(name: &str) -> bool {
+fn is_sensitive_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("authorization")
         || name.eq_ignore_ascii_case("proxy-authorization")
         || name.eq_ignore_ascii_case("cookie")
@@ -100,7 +107,7 @@ pub(super) fn read_bounded_response(
     })
 }
 
-pub(super) fn map_ureq_err(err: ureq::Error) -> NetError {
+fn map_ureq_err(err: ureq::Error) -> NetError {
     if let ureq::Error::Other(boxed) = err {
         return match boxed.downcast::<PolicyError>() {
             Ok(pe) => NetError::Policy(*pe),
@@ -108,4 +115,61 @@ pub(super) fn map_ureq_err(err: ureq::Error) -> NetError {
         };
     }
     NetError::Http(err.to_string())
+}
+
+pub(super) fn send_single(
+    agent: &Agent,
+    method: &str,
+    url: &Url,
+    headers: &[(&str, &str)],
+    include_sensitive: bool,
+    json_body: Option<&[u8]>,
+) -> Result<ureq::http::Response<ureq::Body>, NetError> {
+    let filtered = headers
+        .iter()
+        .copied()
+        .filter(|(k, _)| include_sensitive || !is_sensitive_header(k));
+    let res = if method == "PATCH" {
+        let mut req = agent
+            .patch(url.as_str())
+            .header("Content-Type", "application/json");
+        for (k, v) in filtered {
+            req = req.header(k, v);
+        }
+        req.send(json_body.unwrap_or(&[]))
+    } else {
+        let mut req = agent.get(url.as_str());
+        for (k, v) in filtered {
+            req = req.header(k, v);
+        }
+        req.call()
+    };
+    res.map_err(map_ureq_err)
+}
+
+pub(super) fn build_production_agent() -> Agent {
+    // Single-TLS-provider policy uses audited `ring` (aws-lc-rs is banned in deny.toml).
+    #[allow(deprecated)]
+    let crypto = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::WebPki)
+        .unversioned_rustls_crypto_provider(crypto)
+        .build();
+    let config = Config::builder()
+        .https_only(true)
+        .proxy(None)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(60)))
+        .user_agent(USER_AGENT)
+        .tls_config(tls)
+        .build();
+    Agent::with_parts(
+        config,
+        DefaultConnector::default(),
+        GlobalIpResolver::default(),
+    )
 }

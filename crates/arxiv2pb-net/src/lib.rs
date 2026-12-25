@@ -12,7 +12,11 @@ pub mod mail;
 pub mod policy;
 pub mod zotero;
 
-pub use arxiv::{ArxivEndpoints, FetchedPaper, HttpFigureFetcher, fetch_paper, fetch_pdf};
+pub use arxiv::{
+    ArxivEndpoints, FetchedPaper, HttpFigureFetcher, PublicImageFetcher, fetch_paper, fetch_pdf,
+};
 pub use mail::{SmtpConfig, send_files};
-pub use policy::{AllowlistedUrl, HttpResponse, NetError, PolicyError, SafeHttpClient};
+pub use policy::{
+    AllowlistedUrl, HttpResponse, NetError, PolicyError, PublicHttpsUrl, SafeHttpClient,
+};
 pub use zotero::{InboxItem, LibraryType, ZoteroConfig, ZoteroInbox};

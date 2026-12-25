@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use arxiv2pb_core::{
-    ArxivId, ConvertOptions, FigureColor, InvalidArxivId, MathFormat, PaperMeta, SafeFilename,
+    ArxivId, ConvertOptions, DocumentId, FigureColor, InvalidArxivId, MathFormat, PaperMeta,
+    SafeFilename,
 };
 use proptest::prelude::*;
 
@@ -160,7 +161,7 @@ fn convert_options_validates_bounds() {
 #[test]
 fn safe_filename_transliterates_and_blocks_reserved() {
     let meta = PaperMeta {
-        arxiv_id: ArxivId::parse("1706.03762").unwrap(),
+        id: DocumentId::Arxiv(ArxivId::parse("1706.03762").unwrap()),
         title: "Łukasz & Théophile's Café — Attention".into(),
         authors: vec!["Adrià Álvaro".into()],
         abstract_text: String::new(),
@@ -173,7 +174,7 @@ fn safe_filename_transliterates_and_blocks_reserved() {
     );
 
     let reserved = PaperMeta {
-        arxiv_id: ArxivId::parse("hep-th/9711200").unwrap(),
+        id: DocumentId::Arxiv(ArxivId::parse("hep-th/9711200").unwrap()),
         title: String::new(),
         authors: vec!["CON".into()],
         abstract_text: String::new(),
@@ -225,7 +226,7 @@ proptest! {
         published in proptest::option::of("[0-9]{4}-[0-9]{2}-[0-9]{2}"),
     ) {
         let meta = PaperMeta {
-            arxiv_id: ArxivId::parse("2401.12345").unwrap(),
+            id: DocumentId::Arxiv(ArxivId::parse("2401.12345").unwrap()),
             title,
             authors: if author.is_empty() { vec![] } else { vec![author] },
             abstract_text: String::new(),

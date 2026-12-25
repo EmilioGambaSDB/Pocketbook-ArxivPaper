@@ -1,5 +1,6 @@
 //! Direct streaming EPUB 3.3 ZIP writer and end-to-end sans-IO HTML-to-EPUB conversion pipeline.
 
+mod figure_url;
 mod figures;
 mod math_assets;
 mod nav;
@@ -12,37 +13,18 @@ use thiserror::Error;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use crate::doc_id::fnv1a_64_hex;
 use crate::dom::{check_html_depth, parse_html};
-use crate::model::{ConvertError, ConvertOptions, ConvertStats, HtmlSource, Limits, PaperMeta};
-use crate::passes::{extract_and_sanitize, transform_and_serialize};
+use crate::model::{
+    ConvertError, ConvertOptions, ConvertStats, HtmlRootMode, HtmlSource, Limits, PaperMeta,
+};
+use crate::passes::{extract_and_sanitize_with_mode, transform_and_serialize};
 use crate::raster::make_cover_png;
 
 use self::figures::{process_external_figures, process_inline_svgs};
 use self::math_assets::process_math;
 
 const EPUB_CSS: &str = include_str!("../epub.css");
-
-const CONTAINER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="EPUB/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>
-"#;
-
-const COVER_XHTML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en" lang="en">
-<head>
-<meta charset="UTF-8"/>
-<title>Cover</title>
-<link rel="stylesheet" type="text/css" href="style/paper.css"/>
-</head>
-<body class="cover-page">
-<div class="cover"><img src="images/cover.png" alt="Cover"/></div>
-</body>
-</html>
-"#;
 
 /// Error returned by a [`FigureFetcher`] for a single figure URL.
 #[derive(Debug, Clone, Error)]
@@ -87,7 +69,11 @@ impl<W: Write + Seek> EpubArchive<W> {
         };
         // EPUB OCF 3.3 §4.2: `mimetype` MUST be the first entry, Stored uncompressed.
         archive.write_entry("mimetype", b"application/epub+zip", false)?;
-        archive.write_entry("META-INF/container.xml", CONTAINER_XML.as_bytes(), true)?;
+        archive.write_entry(
+            "META-INF/container.xml",
+            package::CONTAINER_XML.as_bytes(),
+            true,
+        )?;
         archive.write_entry("EPUB/style/paper.css", EPUB_CSS.as_bytes(), true)?;
         Ok(archive)
     }
@@ -154,30 +140,33 @@ pub fn convert_html_to_epub<W: Write + Seek>(
     options: &ConvertOptions,
     writer: W,
 ) -> Result<ConvertStats, ConvertError> {
-    if html_bytes.len() > Limits::MAX_HTML_BYTES {
-        return Err(ConvertError::HtmlTooLarge {
-            actual: html_bytes.len(),
-            limit: Limits::MAX_HTML_BYTES,
-        });
-    }
+    convert_html_to_epub_with_mode(
+        meta,
+        source,
+        base_url,
+        html_bytes,
+        fetcher,
+        options,
+        HtmlRootMode::LatexMlOnly,
+        writer,
+    )
+}
 
-    if let Err(depth) = check_html_depth(html_bytes, Limits::MAX_HTML_DEPTH) {
-        return Err(ConvertError::HtmlTooDeep {
-            depth,
-            limit: Limits::MAX_HTML_DEPTH,
-        });
-    }
-
+/// Converts raw HTML bytes using the specified [`HtmlRootMode`] into a streaming EPUB 3.3 archive.
+#[allow(clippy::too_many_arguments)]
+pub fn convert_html_to_epub_with_mode<W: Write + Seek>(
+    meta: &PaperMeta,
+    source: HtmlSource,
+    base_url: &str,
+    html_bytes: &[u8],
+    fetcher: &dyn FigureFetcher,
+    options: &ConvertOptions,
+    root_mode: HtmlRootMode,
+    writer: W,
+) -> Result<ConvertStats, ConvertError> {
     let t_parse = std::time::Instant::now();
-    let mut dom = parse_html(html_bytes);
-    let (article, effective_base) = extract_and_sanitize(&mut dom, base_url, meta)?;
-    let chars = dom.text_char_count(article);
-    if chars < Limits::MIN_HTML_TEXT_CHARS {
-        return Err(ConvertError::HtmlTooShort {
-            chars,
-            min: Limits::MIN_HTML_TEXT_CHARS,
-        });
-    }
+    let (mut dom, article, effective_base) =
+        parse_and_sanitize(html_bytes, base_url, meta, source, root_mode)?;
 
     let mut archive = EpubArchive::new(writer)?;
     let mut stats = ConvertStats {
@@ -189,7 +178,7 @@ pub fn convert_html_to_epub<W: Write + Seek>(
     if options.include_cover() {
         let cover_png = make_cover_png(meta).map_err(|e| ConvertError::Raster(e.to_string()))?;
         archive.write_entry("EPUB/images/cover.png", &cover_png, false)?;
-        archive.write_entry("EPUB/cover.xhtml", COVER_XHTML.as_bytes(), true)?;
+        archive.write_entry("EPUB/cover.xhtml", package::COVER_XHTML.as_bytes(), true)?;
     }
     stats.cover_ms = t_cover.elapsed().as_millis() as u32;
 
@@ -222,11 +211,39 @@ pub fn convert_html_to_epub<W: Write + Seek>(
     Ok(stats)
 }
 
-fn fnv1a_64_hex(prefix: &[u8], data: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in prefix.iter().chain(std::iter::once(&0xFFu8)).chain(data) {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+fn parse_and_sanitize(
+    html_bytes: &[u8],
+    base_url: &str,
+    meta: &PaperMeta,
+    source: HtmlSource,
+    root_mode: HtmlRootMode,
+) -> Result<(crate::dom::Dom, crate::dom::NodeId, String), ConvertError> {
+    if html_bytes.len() > Limits::MAX_HTML_BYTES {
+        return Err(ConvertError::HtmlTooLarge {
+            actual: html_bytes.len(),
+            limit: Limits::MAX_HTML_BYTES,
+        });
     }
-    format!("{hash:016x}")
+    if let Err(depth) = check_html_depth(html_bytes, Limits::MAX_HTML_DEPTH) {
+        return Err(ConvertError::HtmlTooDeep {
+            depth,
+            limit: Limits::MAX_HTML_DEPTH,
+        });
+    }
+    let mut dom = parse_html(html_bytes);
+    let (article, effective_base) =
+        extract_and_sanitize_with_mode(&mut dom, base_url, meta, root_mode)?;
+    let min_chars = if matches!(source, HtmlSource::LocalHtml | HtmlSource::LocalPdf) {
+        1
+    } else {
+        Limits::MIN_HTML_TEXT_CHARS
+    };
+    let chars = dom.text_char_count(article);
+    if chars < min_chars {
+        return Err(ConvertError::HtmlTooShort {
+            chars,
+            min: min_chars,
+        });
+    }
+    Ok((dom, article, effective_base))
 }

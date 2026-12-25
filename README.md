@@ -47,13 +47,18 @@ See [`.env.example`](.env.example) for every setting.
 
 ## Local install & usage
 
-Download a prebuilt Linux binary from [GitHub Releases](https://github.com/EmilioGambaSDB/Pocketbook-ArxivPaper/releases), or build from source with Rust ≥ 1.89:
+Download a prebuilt Linux binary from [GitHub Releases](https://github.com/EmilioGambaSDB/Pocketbook-ArxivPaper/releases), or build from source with Rust ≥ 1.92 (required by `arxiv2pb-pdf`'s `unpdf` dependencies; `arxiv2pb` itself builds on Rust ≥ 1.89):
 
 ```bash
 cargo install --path crates/arxiv2pb-cli --locked
+cargo install --path crates/arxiv2pb-pdf --locked # optional companion for local PDFs
 cp .env.example .env                             # fill in credentials
 arxiv2pb convert 1706.03762                      # writes out/Vaswani 2017 - Attention Is All You Need.epub
 arxiv2pb convert 1706.03762 --send               # ...and mails it to PocketBook
+arxiv2pb convert-file paper.html                 # saved LaTeXML or generic <article> HTML (downloads missing https images)
+arxiv2pb convert-file paper.html --offline       # strictly offline local HTML conversion
+arxiv2pb convert-file paper.pdf                  # delegates to sibling arxiv2pb-pdf (offline extraction)
+arxiv2pb convert-file paper.pdf --online         # upgrades to arXiv/ar5iv HTML if page 1 has an explicit arXiv ID
 arxiv2pb send out/*.epub                         # mail existing EPUB/PDF files
 arxiv2pb zotero-sync --dry-run                   # list what the Zotero inbox would send
 arxiv2pb zotero-sync --no-send                   # convert and re-tag without e-mailing
@@ -71,14 +76,19 @@ arxiv2pb zotero-sync --check-only                # print pending inbox count
 | `--max-figure-width <PX>` | `1400` | Maximum figure width in pixels (`100..=8192`) |
 | `--color-figures` | `false` | Keep figures in full colour instead of smart e-ink grayscale |
 | `--no-pdf` | `false` | Fail instead of falling back to the original PDF when HTML is unavailable |
+| `--offline` | `false` | (`convert-file`) Do not download missing remote `https://` images in local HTML |
+| `--online` | `false` | (`convert-file`) Upgrade local PDFs to arXiv/ar5iv HTML when page 1 has an explicit `arXiv:` ID |
+| `--strict-latexml` | `false` | (`convert-file`) Require `.ltx_document` instead of falling back to `<article>`/`<main>`/`<body>` |
+| `--title` / `--author` / `--published` | auto | (`convert-file`, single file) Override extracted metadata |
 | `-v, --verbose` | `false` | Debug logging on `stderr` |
 
 ## Docker & Ubuntu USB workflow (`zenity`)
 
-Build the minimal distroless container once (matches MSRV `1.89`, `glibc`-only, bundled fonts and TLS roots):
+Build the lean distroless container (arXiv + local `.html`), and optionally the combined `--target pdf` image (adds `arxiv2pb-pdf` for local `.pdf` files):
 
 ```bash
 docker build -t arxiv2pb:local .
+docker build --target pdf -t arxiv2pb-pdf:local .   # optional, for local .pdf files
 ```
 
 Run headless against a local folder (or directly against a mounted PocketBook USB path):
@@ -87,9 +97,11 @@ Run headless against a local folder (or directly against a mounted PocketBook US
 mkdir -p out
 docker run --rm --user "$(id -u):$(id -g)" --read-only \
   -v "$PWD/out:/out" arxiv2pb:local convert -o /out 1706.03762 2312.00752
+docker run --rm --user "$(id -u):$(id -g)" --read-only \
+  -v "$PWD/papers:/in:ro" -v "$PWD/out:/out" arxiv2pb-pdf:local convert-file -o /out /in/paper.pdf
 ```
 
-For a thin native Ubuntu Desktop UI (paste IDs/URLs or pick a `.txt` list, choose an output or USB folder, toggle options):
+For a thin native Ubuntu Desktop UI (arXiv IDs/`.txt` lists, or local `.html`/`.pdf` files; choose an output or USB folder; toggle options):
 
 ```bash
 sudo apt install zenity   # if not already installed

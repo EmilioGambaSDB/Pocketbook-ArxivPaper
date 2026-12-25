@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use arxiv2pb_core::dom::parse_html;
 use arxiv2pb_core::passes::{ChapterXhtml, extract_and_sanitize, transform_and_serialize};
-use arxiv2pb_core::{ArxivId, HtmlSource, PaperMeta};
+use arxiv2pb_core::{ArxivId, DocumentId, HtmlSource, PaperMeta};
 use proptest::prelude::*;
 
 const FORBIDDEN_TAGS: &[&str] = &[
@@ -46,7 +46,7 @@ const INLINE_ONLY_CONTAINERS: &[&str] = &[
 
 fn sample_meta() -> PaperMeta {
     PaperMeta {
-        arxiv_id: ArxivId::parse("1706.03762v7").unwrap(),
+        id: DocumentId::Arxiv(ArxivId::parse("1706.03762v7").unwrap()),
         title: "Attention Is All You Need".into(),
         authors: vec!["Ashish Vaswani".into()],
         abstract_text: "Abstract.".into(),
@@ -294,7 +294,7 @@ fn real_cc_by_corpus_papers_satisfy_all_xhtml_invariants() {
         let html_path = corpus_dir.join(paper_id).join("paper.html");
         let bytes = std::fs::read(&html_path).expect("corpus paper.html should exist");
         let meta = PaperMeta {
-            arxiv_id: ArxivId::parse(paper_id).unwrap(),
+            id: DocumentId::Arxiv(ArxivId::parse(paper_id).unwrap()),
             title: format!("Corpus {paper_id}"),
             authors: vec!["Author".into()],
             abstract_text: String::new(),

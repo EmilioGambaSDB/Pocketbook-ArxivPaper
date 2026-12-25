@@ -1,6 +1,6 @@
 //! XXE-proof arXiv Atom API XML parser (`roxmltree`).
 
-use arxiv2pb_core::{ArxivId, PaperMeta};
+use arxiv2pb_core::{ArxivId, DocumentId, PaperMeta};
 
 use crate::policy::NetError;
 
@@ -55,7 +55,7 @@ pub fn parse_atom_metadata(xml: &str, id: &ArxivId) -> Result<PaperMeta, NetErro
         .map(str::to_owned);
 
     Ok(PaperMeta {
-        arxiv_id: id.clone(),
+        id: DocumentId::Arxiv(id.clone()),
         title,
         authors,
         abstract_text,
