@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use arxiv2pb_core::{
-    ArxivId, ConvertOptions, FigureColor, FigureFetchError, FigureFetcher, HtmlSource, MathFormat,
-    PaperMeta, convert_html_to_epub,
+    ArxivId, ConvertOptions, DocumentId, FigureColor, FigureFetchError, FigureFetcher, HtmlSource,
+    MathFormat, PaperMeta, convert_html_to_epub,
 };
 use serde_json::Value;
 use zip::ZipArchive;
@@ -62,7 +62,7 @@ fn load_corpus_paper(paper_id: &str) -> (PaperMeta, String, Vec<u8>, CorpusFetch
     let meta_json: Value = serde_json::from_str(&meta_raw).expect("valid corpus meta.json");
 
     let meta = PaperMeta {
-        arxiv_id: ArxivId::parse(meta_json["arxiv_id"].as_str().unwrap()).unwrap(),
+        id: DocumentId::Arxiv(ArxivId::parse(meta_json["arxiv_id"].as_str().unwrap()).unwrap()),
         title: meta_json["title"].as_str().unwrap().to_owned(),
         authors: meta_json["authors"]
             .as_array()

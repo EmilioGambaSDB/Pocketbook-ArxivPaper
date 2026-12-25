@@ -6,7 +6,7 @@ use arxiv2pb_core::math::{MathJob, render_equation_svg};
 use arxiv2pb_core::raster::{
     RasterError, encode_figure, inline_svg_to_gray4_png, make_cover_png, svg_to_gray4_png,
 };
-use arxiv2pb_core::{ArxivId, FigureColor, Limits, PaperMeta};
+use arxiv2pb_core::{ArxivId, DocumentId, FigureColor, Limits, PaperMeta};
 
 fn decode_png_ihdr_and_pixels(bytes: &[u8]) -> (png::Info<'static>, Vec<u8>) {
     let decoder = png::Decoder::new(Cursor::new(bytes));
@@ -189,7 +189,7 @@ fn smart_grayscale_picks_4bit_png_for_diagram_and_jpeg_for_noisy_photo() {
 #[test]
 fn cover_png_is_deterministic_1072x1448_4bit_under_25kb() {
     let meta = PaperMeta {
-        arxiv_id: ArxivId::parse("1706.03762").unwrap(),
+        id: DocumentId::Arxiv(ArxivId::parse("1706.03762").unwrap()),
         title: "Attention Is All You Need".into(),
         authors: vec![
             "Ashish Vaswani".into(),

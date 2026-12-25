@@ -9,6 +9,7 @@ use crate::dom::{Dom, NodeId};
 use crate::model::{ConvertError, ConvertOptions, ConvertStats, FigureColor, Limits};
 use crate::raster::{encode_figure, render_svg_to_pixmap_with_opts, safe_usvg_options};
 
+use super::figure_url::{is_svg_ref, resolve_figure_url};
 use super::{EpubArchive, FigureFetchError, FigureFetcher};
 
 enum FigureOutcome {
@@ -152,7 +153,7 @@ fn collect_external_figure_refs(
         else {
             continue;
         };
-        let Some(url) = resolve_figure_url(raw_src, base_parsed.as_ref()) else {
+        let Some(url) = resolve_figure_url(raw_src, effective_base, base_parsed.as_ref()) else {
             node_refs.push((img_id, None));
             continue;
         };
@@ -187,7 +188,7 @@ fn encode_and_store_figure<W: Write + Seek>(
     if raw_bytes.len() > Limits::MAX_FIGURE_BYTES {
         return Ok(FigureOutcome::Failed);
     }
-    let is_svg = Url::parse(url).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".svg"));
+    let is_svg = is_svg_ref(url);
     let Ok(enc) = encode_figure(
         raw_bytes,
         is_svg,
@@ -233,13 +234,6 @@ fn apply_figure_outcomes(
             }
         }
     }
-}
-
-fn resolve_figure_url(raw_src: &str, base: Option<&Url>) -> Option<String> {
-    let parsed = Url::parse(raw_src)
-        .ok()
-        .or_else(|| base?.join(raw_src).ok())?;
-    matches!(parsed.scheme(), "http" | "https").then(|| parsed.into())
 }
 
 pub(crate) fn replace_with_placeholder(dom: &mut Dom, target: NodeId, class: &str, label: &str) {

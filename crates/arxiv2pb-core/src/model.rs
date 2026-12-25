@@ -2,7 +2,10 @@
 
 use thiserror::Error;
 
-use crate::id::ArxivId;
+use crate::doc_id::DocumentId;
+
+/// Sentinel base URL passed when converting local HTML documents without a remote origin.
+pub const LOCAL_BASE_SENTINEL: &str = "arxiv2pb-local://document/";
 
 /// Hard security & resource limits shared across crates.
 pub struct Limits;
@@ -26,7 +29,7 @@ impl Limits {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaperMeta {
-    pub arxiv_id: ArxivId,
+    pub id: DocumentId,
     pub title: String,
     pub authors: Vec<String>,
     pub abstract_text: String,
@@ -38,6 +41,8 @@ pub struct PaperMeta {
 pub enum HtmlSource {
     ArxivHtml,
     Ar5iv,
+    LocalHtml,
+    LocalPdf,
 }
 
 impl HtmlSource {
@@ -46,8 +51,18 @@ impl HtmlSource {
         match self {
             Self::ArxivHtml => "arXiv HTML",
             Self::Ar5iv => "ar5iv",
+            Self::LocalHtml => "local HTML",
+            Self::LocalPdf => "local PDF",
         }
     }
+}
+
+/// Controls which DOM root elements are accepted during HTML extraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HtmlRootMode {
+    #[default]
+    LatexMlOnly,
+    ArticleOrBody,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,6 +182,8 @@ pub enum ConvertError {
     HtmlTooDeep { depth: usize, limit: usize },
     #[error("page does not look like a LaTeXML paper (no .ltx_document element)")]
     NotLatexMl,
+    #[error("HTML document has no extractable content root (<article>, <main>, or <body>)")]
+    NoContentRoot,
     #[error(
         "extracted HTML text is too short ({chars} < {min} chars); LaTeXML conversion likely failed"
     )]

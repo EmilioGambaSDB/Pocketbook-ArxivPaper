@@ -13,12 +13,17 @@ pub struct SafeFilename(String);
 impl SafeFilename {
     #[must_use]
     pub fn from_paper(meta: &PaperMeta, ext: &str) -> Self {
+        let default_author = if meta.id.arxiv_id().is_some() {
+            "arXiv"
+        } else {
+            "local"
+        };
         let first_author = meta
             .authors
             .first()
             .and_then(|a| a.split_whitespace().last())
             .filter(|s| !s.is_empty())
-            .unwrap_or("arXiv");
+            .unwrap_or(default_author);
         let year = meta
             .published
             .as_deref()
@@ -31,7 +36,7 @@ impl SafeFilename {
 
         let mut stem = sanitize_stem(&raw_stem);
         if stem.is_empty() || is_reserved_stem(&stem) {
-            stem = sanitize_stem(&meta.arxiv_id.base().replace('/', "_"));
+            stem = sanitize_stem(&meta.id.filename_fallback());
         }
         if stem.is_empty() || is_reserved_stem(&stem) {
             "arxiv_paper".clone_into(&mut stem);

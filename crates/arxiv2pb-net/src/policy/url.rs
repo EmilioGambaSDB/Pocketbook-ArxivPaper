@@ -148,9 +148,8 @@ pub(super) fn redact_url_userinfo(raw: &str) -> String {
     }
 }
 
-pub(super) fn join_redirect(current: &AllowlistedUrl, loc: &str) -> Result<String, PolicyError> {
+pub(super) fn join_redirect(current: &Url, loc: &str) -> Result<String, PolicyError> {
     current
-        .url()
         .join(loc.trim())
         .map(|u| u.to_string())
         .map_err(|e| PolicyError::InvalidUrl {

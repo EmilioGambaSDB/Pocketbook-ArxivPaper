@@ -109,6 +109,44 @@ pub(crate) enum Command {
         opts: ConvertArgs,
     },
 
+    /// Convert local `.html`/`.htm`/`.pdf` files into EPUB 3.3 files.
+    ConvertFile {
+        /// Paths to local `.html`, `.htm`, or `.pdf` files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+
+        /// Override the extracted document title (single file only).
+        #[arg(long)]
+        title: Option<String>,
+
+        /// Override extracted author(s); repeatable (single file only).
+        #[arg(long = "author")]
+        authors: Vec<String>,
+
+        /// Override the extracted publication date, e.g. YYYY-MM-DD (single file only).
+        #[arg(long)]
+        published: Option<String>,
+
+        /// Require LaTeXML `.ltx_document` root instead of accepting `<article>`/`<main>`/`<body>`.
+        #[arg(long)]
+        strict_latexml: bool,
+
+        /// Skip all remote `http(s)` image fetches (resolve local relative images only).
+        #[arg(long)]
+        offline: bool,
+
+        /// For local `.pdf` files, fetch arXiv/ar5iv HTML when an explicit arXiv ID appears on page 1.
+        #[arg(long)]
+        online: bool,
+
+        /// E-mail generated files to your PocketBook via Send-to-PocketBook SMTP.
+        #[arg(long)]
+        send: bool,
+
+        #[command(flatten)]
+        opts: ConvertArgs,
+    },
+
     /// E-mail existing EPUB/PDF files to your PocketBook.
     Send {
         /// Paths to existing `.epub` or `.pdf` files.

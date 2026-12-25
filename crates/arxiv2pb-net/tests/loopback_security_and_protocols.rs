@@ -2,7 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 
-use arxiv2pb_net::policy::{AllowlistedUrl, is_global_ip};
+use arxiv2pb_net::policy::{AllowlistedUrl, PublicHttpsUrl, is_global_ip};
 
 #[test]
 fn production_allowlist_and_global_ip_reject_ssrf_vectors_review_focus_4() {
@@ -35,6 +35,43 @@ fn production_allowlist_and_global_ip_reject_ssrf_vectors_review_focus_4() {
         assert!(
             AllowlistedUrl::parse(raw).is_ok(),
             "expected AllowlistedUrl::parse to allow {raw:?}"
+        );
+    }
+}
+
+#[test]
+fn public_https_url_allows_cdns_and_rejects_ssrf_and_zotero() {
+    let allowed = [
+        "https://alphaxiv.org/assets/cover.png",
+        "https://thumbnails.assets.alphaxiv.org/paper/2401.00001.png",
+        "https://api.alphaxiv.org/v1/image.png",
+        "https://cdn.example.com/a.png",
+        "https://cdn.example.com:443/a.png#frag",
+    ];
+    for raw in allowed {
+        assert!(
+            PublicHttpsUrl::parse(raw).is_ok(),
+            "expected PublicHttpsUrl::parse to allow {raw:?}"
+        );
+    }
+
+    let blocked = [
+        "http://cdn.example.com/a.png",
+        "https://127.0.0.1/a.png",
+        "https://[::1]/a.png",
+        "https://user:pass@cdn.example.com/a.png",
+        "https://cdn.example.com:8443/a.png",
+        "https://api.zotero.org/users/1",
+        "https://sub.api.zotero.org/users/1",
+        "https://api.zotero.org./users/1",
+        "https://localhost/a.png",
+        "https://printer.local/a.png",
+        "https://metadata.internal/a.png",
+    ];
+    for raw in blocked {
+        assert!(
+            PublicHttpsUrl::parse(raw).is_err(),
+            "expected PublicHttpsUrl::parse to reject {raw:?}"
         );
     }
 }
@@ -88,7 +125,8 @@ mod loopback_integration {
 
     use arxiv2pb_core::{ArxivId, FigureFetchError, FigureFetcher, HtmlSource};
     use arxiv2pb_net::arxiv::{
-        ArxivEndpoints, FetchedPaper, HttpFigureFetcher, fetch_paper_with_endpoints,
+        ArxivEndpoints, FetchedPaper, HttpFigureFetcher, PublicImageFetcher,
+        fetch_paper_with_endpoints,
     };
     use arxiv2pb_net::mail::{SmtpConfig, send_files_loopback_plaintext_for_test};
     use arxiv2pb_net::policy::{NetError, SafeHttpClient};
@@ -351,6 +389,82 @@ mod loopback_integration {
         assert_eq!(results[0].as_ref().unwrap().as_ref().unwrap(), b"PNGDATA");
         assert!(matches!(
             results[1].as_ref().unwrap(),
+            Err(FigureFetchError::BlockedHost(_))
+        ));
+        handle.join().unwrap();
+    }
+
+    fn handle_public_image_req(req: &RawHttpReq, stream: &mut TcpStream) {
+        match req.target.as_str() {
+            "/img.png" => write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "image/png")],
+                b"PNGIMG",
+            ),
+            "/page.html" => write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "text/html; charset=utf-8")],
+                b"<html>nope</html>",
+            ),
+            "/data.json" => write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "application/json")],
+                b"{}",
+            ),
+            "/page.xhtml" => write_http_response(
+                stream,
+                "200 OK",
+                &[("Content-Type", "application/xhtml+xml")],
+                b"<html/>",
+            ),
+            "/redir-bad" => write_http_response(
+                stream,
+                "302 Found",
+                &[("Location", "http://169.254.169.254/latest/meta-data/")],
+                b"",
+            ),
+            _ => write_http_response(stream, "404 Not Found", &[], b"nope"),
+        }
+    }
+
+    #[test]
+    fn loopback_public_image_fetcher_downloads_image_and_rejects_non_image() {
+        let (port, handle) = spawn_http_server(5, handle_public_image_req);
+        let client = SafeHttpClient::new_loopback_for_test(port);
+        let fetcher = PublicImageFetcher::new(&client);
+        let urls = vec![
+            format!("http://127.0.0.1:{port}/img.png"),
+            format!("http://127.0.0.1:{port}/page.html"),
+            format!("http://127.0.0.1:{port}/data.json"),
+            format!("http://127.0.0.1:{port}/page.xhtml"),
+            format!("http://127.0.0.1:{port}/redir-bad"),
+            "https://api.zotero.org/users/1/items".to_owned(),
+        ];
+        let mut results: Vec<Option<Result<Vec<u8>, FigureFetchError>>> =
+            (0..urls.len()).map(|_| None).collect();
+        fetcher.fetch_streaming(&urls, &mut |idx, res| {
+            results[idx] = Some(res);
+        });
+        assert_eq!(results[0].as_ref().unwrap().as_ref().unwrap(), b"PNGIMG");
+        for idx in [1usize, 2, 3] {
+            assert!(
+                matches!(
+                    results[idx].as_ref().unwrap(),
+                    Err(FigureFetchError::Failed(msg)) if msg.contains("content-type")
+                ),
+                "index {idx} got {:?}",
+                results[idx]
+            );
+        }
+        assert!(matches!(
+            results[4].as_ref().unwrap(),
+            Err(FigureFetchError::BlockedHost(_))
+        ));
+        assert!(matches!(
+            results[5].as_ref().unwrap(),
             Err(FigureFetchError::BlockedHost(_))
         ));
         handle.join().unwrap();

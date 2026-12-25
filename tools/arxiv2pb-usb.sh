@@ -4,6 +4,7 @@
 set -euo pipefail
 
 IMAGE="${ARXIV2PB_IMAGE:-arxiv2pb:local}"
+PDF_IMAGE="${ARXIV2PB_PDF_IMAGE:-arxiv2pb-pdf:local}"
 
 for cmd in zenity docker; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
@@ -12,37 +13,79 @@ for cmd in zenity docker; do
   fi
 done
 
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  zenity --error --no-markup --width=540 \
-    --title="arxiv2pb" \
-    --text="Docker image '${IMAGE}' not found.
+# 1. Choose input mode.
+MODE="$(zenity --list --radiolist \
+  --title="arxiv2pb" \
+  --text="Choose input source:" \
+  --column="" --column="Mode" \
+  TRUE "arXiv / alphaXiv ID(s) or .txt list" \
+  FALSE "Local .html or .pdf file" \
+  --width=460 --height=220)" || exit 0
 
-Build it once with:
-  docker build -t ${IMAGE} \"${REPO_ROOT}\""
-  exit 1
+if [[ -z "${MODE:-}" ]]; then
+  exit 0
 fi
 
-# 1. Paste arXiv IDs/URLs, or leave blank and click OK to select a .txt batch file.
-INPUT="$(zenity --entry \
-  --title="arxiv2pb" \
-  --text="Enter arXiv ID(s) or URL(s), or leave blank to pick a .txt list:" \
-  --width=540)" || exit 0
+INPUT=""
+IN_DIR=""
+IN_BASE=""
+IS_PDF=0
+RUN_IMAGE="$IMAGE"
 
-if [[ -z "${INPUT//[[:space:]]/}" ]]; then
-  FILE="$(zenity --file-selection \
-    --title="Select .txt file of arXiv IDs/URLs" \
-    --file-filter="Text files (*.txt) | *.txt" \
+if [[ "$MODE" == "Local .html or .pdf file" ]]; then
+  LOCAL_FILE="$(zenity --file-selection \
+    --title="Select local .html / .htm / .pdf file" \
+    --file-filter="HTML / PDF files (*.html *.htm *.pdf) | *.html *.htm *.pdf *.HTML *.HTM *.PDF" \
     --file-filter="All files | *")" || exit 0
-  if [[ ! -f "$FILE" ]]; then
-    zenity --error --no-markup --title="arxiv2pb" --text="Selected path is not a regular file."
+  if [[ -L "$LOCAL_FILE" || ! -f "$LOCAL_FILE" ]]; then
+    zenity --error --no-markup --title="arxiv2pb" \
+      --text="Selected path must be a regular non-symlink file."
     exit 1
   fi
-  INPUT="$(tr '\r\n' '  ' < "$FILE")"
+  IN_DIR="$(dirname "$LOCAL_FILE")"
+  IN_BASE="$(basename "$LOCAL_FILE")"
+  if [[ "${IN_BASE,,}" == *.pdf ]]; then
+    IS_PDF=1
+    RUN_IMAGE="$PDF_IMAGE"
+  fi
+else
+  # Paste arXiv IDs/URLs, or leave blank and click OK to select a .txt batch file.
+  INPUT="$(zenity --entry \
+    --title="arxiv2pb" \
+    --text="Enter arXiv ID(s) or URL(s), or leave blank to pick a .txt list:" \
+    --width=540)" || exit 0
+
   if [[ -z "${INPUT//[[:space:]]/}" ]]; then
-    zenity --error --no-markup --title="arxiv2pb" --text="Selected file is empty."
-    exit 1
+    FILE="$(zenity --file-selection \
+      --title="Select .txt file of arXiv IDs/URLs" \
+      --file-filter="Text files (*.txt) | *.txt" \
+      --file-filter="All files | *")" || exit 0
+    if [[ ! -f "$FILE" ]]; then
+      zenity --error --no-markup --title="arxiv2pb" --text="Selected path is not a regular file."
+      exit 1
+    fi
+    INPUT="$(tr '\r\n' '  ' < "$FILE")"
+    if [[ -z "${INPUT//[[:space:]]/}" ]]; then
+      zenity --error --no-markup --title="arxiv2pb" --text="Selected file is empty."
+      exit 1
+    fi
   fi
+fi
+
+if ! docker image inspect "$RUN_IMAGE" >/dev/null 2>&1; then
+  REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  if [[ "$IS_PDF" -eq 1 ]]; then
+    BUILD_CMD="docker build --target pdf -t ${PDF_IMAGE} \"${REPO_ROOT}\""
+  else
+    BUILD_CMD="docker build -t ${IMAGE} \"${REPO_ROOT}\""
+  fi
+  zenity --error --no-markup --width=580 \
+    --title="arxiv2pb" \
+    --text="Docker image '${RUN_IMAGE}' not found.
+
+Build it once with:
+  ${BUILD_CMD}"
+  exit 1
 fi
 
 # 2. Pick output directory (prefer removable USB mount if present).
@@ -62,14 +105,36 @@ OUT_DIR="$(zenity --file-selection --directory \
   --filename="$DEFAULT_DIR")" || exit 0
 
 # 3. Optional conversion flags.
-OPTS="$(zenity --list --checklist \
-  --title="arxiv2pb options" \
-  --text="Choose optional conversion settings:" \
-  --column="" --column="Flag" --column="Effect" \
-  FALSE "--mathml" "Native MathML instead of 4-bit PNG" \
-  FALSE "--color-figures" "Keep figures in full color" \
-  FALSE "--no-pdf" "Fail instead of falling back to PDF" \
-  --separator=" " --width=480 --height=250)" || exit 0
+if [[ "$MODE" == "Local .html or .pdf file" ]]; then
+  if [[ "$IS_PDF" -eq 1 ]]; then
+    OPTS="$(zenity --list --checklist \
+      --title="arxiv2pb options" \
+      --text="Choose optional conversion settings:" \
+      --column="" --column="Flag" --column="Effect" \
+      FALSE "--online" "Upgrade to arXiv HTML if page 1 has arXiv ID" \
+      FALSE "--mathml" "Native MathML instead of 4-bit PNG" \
+      FALSE "--color-figures" "Keep figures in full color" \
+      --separator=" " --width=540 --height=250)" || exit 0
+  else
+    OPTS="$(zenity --list --checklist \
+      --title="arxiv2pb options" \
+      --text="Choose optional conversion settings:" \
+      --column="" --column="Flag" --column="Effect" \
+      FALSE "--offline" "Do not download missing remote images" \
+      FALSE "--mathml" "Native MathML instead of 4-bit PNG" \
+      FALSE "--color-figures" "Keep figures in full color" \
+      --separator=" " --width=520 --height=250)" || exit 0
+  fi
+else
+  OPTS="$(zenity --list --checklist \
+    --title="arxiv2pb options" \
+    --text="Choose optional conversion settings:" \
+    --column="" --column="Flag" --column="Effect" \
+    FALSE "--mathml" "Native MathML instead of 4-bit PNG" \
+    FALSE "--color-figures" "Keep figures in full color" \
+    FALSE "--no-pdf" "Fail instead of falling back to PDF" \
+    --separator=" " --width=480 --height=250)" || exit 0
+fi
 
 FLAG_ARGS=()
 if [[ -n "${OPTS:-}" ]]; then
@@ -81,13 +146,21 @@ LOG_FILE="$(mktemp)"
 RC_FILE="$(mktemp)"
 trap 'rm -f "$LOG_FILE" "$RC_FILE"' EXIT
 
+DOCKER_ARGS=(
+  run --rm
+  --user "$(id -u):$(id -g)"
+  --read-only
+  -v "${OUT_DIR}:/out"
+)
+if [[ "$MODE" == "Local .html or .pdf file" ]]; then
+  DOCKER_ARGS+=(-v "${IN_DIR}:/in:ro" "$RUN_IMAGE" convert-file "${FLAG_ARGS[@]}" -o /out -- "/in/${IN_BASE}")
+else
+  DOCKER_ARGS+=("$IMAGE" convert "${FLAG_ARGS[@]}" -o /out -- "$INPUT")
+fi
+
 (
   rc=0
-  docker run --rm \
-    --user "$(id -u):$(id -g)" \
-    --read-only \
-    -v "${OUT_DIR}:/out" \
-    "$IMAGE" convert "${FLAG_ARGS[@]}" -o /out -- "$INPUT" >"$LOG_FILE" 2>&1 || rc=$?
+  docker "${DOCKER_ARGS[@]}" >"$LOG_FILE" 2>&1 || rc=$?
   printf '%s' "$rc" > "$RC_FILE"
 ) &
 WORK_PID=$!

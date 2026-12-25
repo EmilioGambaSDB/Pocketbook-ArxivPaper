@@ -8,7 +8,9 @@ pub mod chapters;
 pub mod equations;
 pub mod footnotes;
 pub mod latexml_media;
+pub mod meta_extract;
 pub mod nesting;
+mod root;
 pub mod sanitize;
 mod sanitize_foreign;
 pub mod structure;
@@ -17,7 +19,8 @@ use crate::dom::{Dom, NodeId};
 use crate::model::{HtmlSource, PaperMeta};
 
 pub use chapters::ChapterXhtml;
-pub use sanitize::extract_and_sanitize;
+pub use meta_extract::{ExtractedMeta, extract_html_meta};
+pub use sanitize::{extract_and_sanitize, extract_and_sanitize_with_mode};
 
 /// Uniform signature for composable DOM cleanup passes.
 pub type TreePass = fn(&mut Dom, NodeId);

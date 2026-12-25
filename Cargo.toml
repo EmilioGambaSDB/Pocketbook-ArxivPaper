@@ -4,12 +4,13 @@ members = [
   "crates/arxiv2pb-core",
   "crates/arxiv2pb-net",
   "crates/arxiv2pb-cli",
+  "crates/arxiv2pb-pdf",
 ]
 
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.92"
 license = "Apache-2.0"
 repository = "https://github.com/EmilioGambaSDB/Pocketbook-ArxivPaper"
 
@@ -51,6 +52,7 @@ serde_json = "1.0"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+unpdf = { version = "0.63", default-features = false }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 url = "2.5"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

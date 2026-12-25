@@ -3,13 +3,14 @@
 use url::Url;
 
 use crate::dom::{Dom, NodeId, Ns};
-use crate::model::{ConvertError, PaperMeta};
+use crate::model::{ConvertError, HtmlRootMode, LOCAL_BASE_SENTINEL, PaperMeta};
 
 use super::allowlist::{
     ALLOWED_HTML_TAGS, DROP_SUBTREE_TAGS, REMOVE_CLASSES, REMOVE_IDS, clean_id_attr, has_word,
     sanitize_anchor_href,
 };
 use super::latexml_media::{convert_objects_and_embeds, unwrap_foreign_object_svgs};
+use super::root::find_root;
 use super::sanitize_foreign::{
     retain_html_attrs, sanitize_img, sanitize_mathml_node, sanitize_svg_node,
 };
@@ -20,7 +21,17 @@ pub fn extract_and_sanitize(
     page_url: &str,
     meta: &PaperMeta,
 ) -> Result<(NodeId, String), ConvertError> {
-    let article = find_article(dom).ok_or(ConvertError::NotLatexMl)?;
+    extract_and_sanitize_with_mode(dom, page_url, meta, HtmlRootMode::LatexMlOnly)
+}
+
+/// Locates the content root according to `mode`, resolves a safe base URL, and runs the sanitizer.
+pub fn extract_and_sanitize_with_mode(
+    dom: &mut Dom,
+    page_url: &str,
+    meta: &PaperMeta,
+    mode: HtmlRootMode,
+) -> Result<(NodeId, String), ConvertError> {
+    let article = find_root(dom, mode)?;
     let effective_base = resolve_same_origin_base(dom, page_url);
 
     unwrap_foreign_object_svgs(dom, article);
@@ -30,28 +41,11 @@ pub fn extract_and_sanitize(
     Ok((article, effective_base))
 }
 
-fn find_article(dom: &Dom) -> Option<NodeId> {
-    let mut fallback = None;
-    for id in dom.descendants(dom.document()) {
-        if let Some(el) = dom.element(id)
-            && el.ns == Ns::Html
-            && matches!(
-                el.tag.as_str(),
-                "article" | "div" | "main" | "section" | "body"
-            )
-            && el.has_class("ltx_document")
-        {
-            if el.tag == "article" {
-                return Some(id);
-            }
-            fallback.get_or_insert(id);
-        }
-    }
-    fallback
-}
-
 /// Accepts `<base href>` inside `<head>` ONLY when it resolves to the exact same origin with no userinfo.
 fn resolve_same_origin_base(dom: &Dom, page_url: &str) -> String {
+    if page_url == LOCAL_BASE_SENTINEL {
+        return page_url.to_owned();
+    }
     let Ok(base) = Url::parse(page_url) else {
         return page_url.to_owned();
     };

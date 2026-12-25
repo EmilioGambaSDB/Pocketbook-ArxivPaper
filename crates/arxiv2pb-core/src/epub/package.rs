@@ -9,6 +9,28 @@ use crate::passes::ChapterXhtml;
 use super::nav::{build_nav_xhtml, build_toc_ncx};
 use super::{EpubArchive, ManifestAsset};
 
+pub(super) const CONTAINER_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="EPUB/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>
+"#;
+
+pub(super) const COVER_XHTML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en" lang="en">
+<head>
+<meta charset="UTF-8"/>
+<title>Cover</title>
+<link rel="stylesheet" type="text/css" href="style/paper.css"/>
+</head>
+<body class="cover-page">
+<div class="cover"><img src="images/cover.png" alt="Cover"/></div>
+</body>
+</html>
+"#;
+
 pub(crate) fn write_chapters_and_package<W: Write + Seek>(
     archive: &mut EpubArchive<W>,
     meta: &PaperMeta,
@@ -53,11 +75,11 @@ fn build_content_opf(
 }
 
 fn write_opf_metadata(x: &mut XmlBuilder, meta: &PaperMeta, include_cover: bool) {
-    let bookid = format!("arxiv:{}", meta.arxiv_id.as_str());
+    let bookid = meta.id.identifier_uri();
     let title = if crate::dom::has_visible_xml_text(&meta.title) {
         meta.title.as_str()
     } else {
-        meta.arxiv_id.as_str()
+        meta.id.fallback_title()
     };
     let iso_date = meta.published.as_deref().and_then(valid_iso_date);
     let modified = iso_date.map_or_else(
@@ -87,8 +109,12 @@ fn write_opf_metadata(x: &mut XmlBuilder, meta: &PaperMeta, include_cover: bool)
     if let Some(d) = iso_date {
         indented_elem(x, "dc:date", &[], d);
     }
-    indented_elem(x, "dc:source", &[], &meta.arxiv_id.abs_url());
-    indented_elem(x, "dc:publisher", &[], "arXiv");
+    if let Some(source_url) = meta.id.abs_url() {
+        indented_elem(x, "dc:source", &[], &source_url);
+    }
+    if let Some(publisher) = meta.id.publisher() {
+        indented_elem(x, "dc:publisher", &[], publisher);
+    }
     if let Some(cat) = meta
         .primary_category
         .as_deref()
