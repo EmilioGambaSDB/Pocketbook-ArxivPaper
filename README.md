@@ -73,6 +73,37 @@ arxiv2pb zotero-sync --check-only                # print pending inbox count
 | `--no-pdf` | `false` | Fail instead of falling back to the original PDF when HTML is unavailable |
 | `-v, --verbose` | `false` | Debug logging on `stderr` |
 
+## Docker & Ubuntu USB workflow (`zenity`)
+
+Build the minimal distroless container once (matches MSRV `1.89`, `glibc`-only, bundled fonts and TLS roots):
+
+```bash
+docker build -t arxiv2pb:local .
+```
+
+Run headless against a local folder (or directly against a mounted PocketBook USB path):
+
+```bash
+mkdir -p out
+docker run --rm --user "$(id -u):$(id -g)" --read-only \
+  -v "$PWD/out:/out" arxiv2pb:local convert -o /out 1706.03762 2312.00752
+```
+
+For a thin native Ubuntu Desktop UI (paste IDs/URLs or pick a `.txt` list, choose an output or USB folder, toggle options):
+
+```bash
+sudo apt install zenity   # if not already installed
+./tools/arxiv2pb-usb.sh
+```
+
+To add an app-grid launcher:
+
+```bash
+mkdir -p ~/.local/share/applications
+sed "s|@REPO_ROOT@|$PWD|g" tools/arxiv2pb-usb.desktop.in \
+  > ~/.local/share/applications/arxiv2pb-usb.desktop
+```
+
 ## Development & verification
 
 All checks share a single `Makefile` menu run identically by developers and CI:
